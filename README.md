@@ -1,3 +1,6 @@
+[Tidal-Verb-1.6.0-mpc-aarch64.zip](https://github.com/user-attachments/files/34873600/Tidal-Verb-1.6.0-mpc-aarch64.zip)
+
+[Tidal-Verb-1.6.0-mpc-armv7.zip](https://github.com/user-attachments/files/34873569/Tidal-Verb-1.6.0-mpc-armv7.zip)
 # Tidal Verb
 
 A stereo reverb effect for Akai MPC / Force standalone, by Fullban. Built with the MPC Plugin SDK.
