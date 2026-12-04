@@ -543,6 +543,100 @@ public:
         return true;
     }
 
+    // ----- SDK tools interface (used by tools/presets.py through tools/host-sim; the MPC never calls it) -----------
+    // effVendorSpecific with index kSdkToolsMagic:
+    //   value 1: *(void**)ptr = a JSON description of the plugin and every parameter (id, kind, range, default, choices)
+    //            and built-in program; returns its length in bytes.
+    //   value 2: ptr = { int32 count; float plain[count] }: sets parameter i to plain[i] (plain units); returns count.
+    //            count must equal the number of parameters (otherwise nothing happens and 0 is returned).
+    //   The setters are not synchronised with process(): use this only from a tool such as host_sim, not on a running host.
+    //   value 3: ptr = float[numParams]: fills it with every parameter's plain value; returns numParams.
+    // Together with effGetChunk this lets a tool build the exact state chunk for a set of parameter values.
+    static constexpr int kSdkToolsMagic = 0x4D506373;   // 'MPcs'
+
+    int internalSdkTool(int op, void* ptr)
+    {
+        if (op == 1)
+        {
+            if (ptr == nullptr) return 0;
+            std::string& j = sdkJson_;
+            j.clear();
+            auto str = [&j](const std::string& v)
+            {
+                j += '"';
+                for (unsigned char c : v)
+                {
+                    if (c == '"' || c == '\\') { j += '\\'; j += (char)c; }
+                    else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); j += b; }
+                    else j += (char)c;
+                }
+                j += '"';
+            };
+            auto num = [&j](double v) { char b[48]; std::snprintf(b, sizeof(b), "%.9g", v); j += b; };
+            j += "{\"sdkTools\":1,\"name\":"; str(info_.name);
+            j += ",\"vendor\":"; str(info_.vendor);
+            { char b[24]; std::snprintf(b, sizeof(b), ",\"uniqueId\":%u", (unsigned)info_.uniqueId); j += b; }
+            j += ",\"version\":"; num(info_.version);
+            j += std::string(",\"isInstrument\":") + (info_.isInstrument ? "true" : "false");
+            j += ",\"numInputs\":"; num(info_.numInputs);
+            j += ",\"numOutputs\":"; num(info_.numOutputs);
+            j += ",\"params\":[";
+            for (int i = 0; i < numParams(); ++i)
+            {
+                const Param& pr = params_[(size_t)i];
+                const char* kind = pr.kind == Param::Kind::Bool ? "bool" : pr.kind == Param::Kind::Int ? "int"
+                                 : pr.kind == Param::Kind::Choice ? "choice" : "float";
+                j += i ? ",{" : "{";
+                j += "\"index\":"; num(i);
+                j += ",\"id\":"; str(pr.id);
+                j += ",\"name\":"; str(pr.name);
+                j += ",\"unit\":"; str(pr.unit);
+                j += ",\"kind\":"; str(kind);
+                j += ",\"min\":"; num(pr.min);
+                j += ",\"max\":"; num(pr.max);
+                j += ",\"default\":"; num(pr.def);
+                j += ",\"skew\":"; num(pr.skew);
+                j += std::string(",\"log\":") + (pr.logarithmic ? "true" : "false");
+                j += ",\"decimals\":"; num(pr.decimals);
+                j += ",\"choices\":[";
+                for (size_t c = 0; c < pr.choices.size(); ++c) { if (c) j += ','; str(pr.choices[c]); }
+                j += "]}";
+            }
+            j += "],\"programs\":[";
+            for (size_t k = 0; k < programs_.size(); ++k)
+            {
+                j += k ? ",{" : "{";
+                j += "\"name\":"; str(programs_[k].name);
+                j += ",\"values\":[";
+                for (size_t v = 0; v < programs_[k].plainValues.size(); ++v) { if (v) j += ','; num(programs_[k].plainValues[v]); }
+                j += "]}";
+            }
+            j += "]}";
+            *static_cast<void**>(ptr) = const_cast<char*>(j.data());
+            return (int)j.size();
+        }
+        if (op == 2)
+        {
+            if (ptr == nullptr) return 0;
+            int32_t count = 0;
+            std::memcpy(&count, ptr, sizeof(count));
+            const float* v = reinterpret_cast<const float*>(static_cast<const char*>(ptr) + sizeof(int32_t));
+            // The buffer's size cannot be checked, so insist it holds exactly one value per parameter; anything else is ignored.
+            if (count != numParams()) return 0;
+            for (int i = 0; i < count; ++i) set(i, v[i]);
+            stateLoadPending_.store(true, std::memory_order_release);
+            return count;
+        }
+        if (op == 3)
+        {
+            if (ptr == nullptr) return 0;
+            float* out = static_cast<float*>(ptr);
+            for (int i = 0; i < numParams(); ++i) out[i] = get(i);
+            return numParams();
+        }
+        return 0;
+    }
+
     int numPrograms() const { return programs_.empty() ? 1 : (int)programs_.size(); }
     int currentProgram() const { return currentProgram_; }
     const char* programName(int i) const
@@ -558,12 +652,6 @@ public:
         const Program& p = programs_[(size_t)i];
         for (int k = 0; k < numParams() && k < (int)p.plainValues.size(); ++k) set(k, p.plainValues[(size_t)k]);
         stateLoadPending_.store(true, std::memory_order_release);
-        // Tell the host the values moved so the on-screen knobs follow a preset change (UI thread).
-        if (host_ && effect_)
-        {
-            for (int k = 0; k < numParams(); ++k) if (params_[(size_t)k].automatable) notifyHostParameterChanged(k);
-            requestDisplayUpdate();
-        }
     }
 
     std::string displayText(int i)
@@ -631,6 +719,7 @@ protected:
     bool prepared_ = false;
     std::atomic<bool> stateLoadPending_{false};
     std::vector<uint8_t> stateBuffer_;
+    std::string sdkJson_;
     MidiEvent midiIn_[kMaxMidiEvents];
     int numMidiIn_ = 0;
     MidiEvent midiOut_[kMaxMidiEvents];
@@ -749,7 +838,8 @@ inline VstIntPtr dispatcher(AEffect* e, VstInt32 opcode, VstInt32 index, VstIntP
         case effGetVendorString: copyString(str, kVstMaxVendorStrLen + 1, p->info().vendor); return 1;
         case effGetProductString: copyString(str, kVstMaxProductStrLen + 1, p->info().name); return 1;
         case effGetVendorVersion: return p->info().version;
-        case effVendorSpecific: return 0;
+        case effVendorSpecific:
+            return index == Plugin::kSdkToolsMagic ? (VstIntPtr)p->internalSdkTool((int)value, ptr) : 0;
         case effCanDo:
         {
             if (str == nullptr) return 0;

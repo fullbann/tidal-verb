@@ -12,6 +12,7 @@ The MPC's address can also be given as --address ADDRESS (or the MPC_ADDRESS env
     mpc_remote.py 192.168.1.50 add plugins/MySynth   an SDK project (uses its build/ output) ...
     mpc_remote.py 192.168.1.50 add Wobble-1.0-mpc.zip              ... or a downloaded zip
     mpc_remote.py 192.168.1.50 update plugins/MySynth              replace an installed plugin
+    mpc_remote.py 192.168.1.50 import Acid-2.1.0-mpc-armv7.zip     convert a community (mpc-vst-plugins) package, then add it
     mpc_remote.py 192.168.1.50 remove "Acme - VST - Wobble"
     mpc_remote.py 192.168.1.50 export --all --out ~/Backups        always written as zip files
     mpc_remote.py 192.168.1.50 doctor                check the MPC is set up correctly
@@ -26,7 +27,7 @@ Options:
     --no-color      plain output (also honours NO_COLOR)
 
 The MPC must be on your network with developer mode on (that is what starts its SSH server) and
-VST2 Support enabled. Everything this tool writes lives inside the "VST2 Plugins" folder of the drive
+External Plugin Support enabled. Everything this tool writes lives inside the "VST2 Plugins" folder of the drive
 you pick (plus one short-lived hidden staging folder at the drive root); it never touches system files.
 
 It uses your computer's `ssh` command and streams tar archives over it, so nothing but OpenSSH is
@@ -54,6 +55,9 @@ import threading
 import time
 import zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import presets  # noqa: E402  (tools/presets.py)
+
 ILLEGAL_FILENAME_CHARS = '"#@,;:<>*^|?\\/'  # the exact set the MPC strips when it builds the folder name
 PLUGINS_DIR = "VST2 Plugins"
 INTERNAL_DRIVE_PREFIXES = ("az01-internal", "acvs-synths", "acvs-content", "nvme")
@@ -64,11 +68,10 @@ CPU_PARTS = {  # ARM "CPU part" ids as shown in /proc/cpuinfo
     "0xd09": "Cortex-A73", "0xd0a": "Cortex-A75", "0xd0b": "Cortex-A76", "0xd0d": "Cortex-A77",
 }
 JUNK_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
-MAX_ZIP_BYTES = 1 << 30
 MPC_SERVICE = "acvs"  # the systemd unit that runs the MPC application
 
 EXIT_OK, EXIT_FAIL, EXIT_SETUP = 0, 1, 2
-COMMANDS = ("info", "drives", "list", "doctor", "restart", "add", "update", "remove", "export")
+COMMANDS = ("info", "drives", "list", "doctor", "restart", "add", "update", "import", "remove", "export")
 
 # ----------------------------------------------------------------------------------------------
 # Terminal styling
@@ -380,7 +383,7 @@ def setup_steps():
     return [
         S.bold("1. Update the MPC") + " to MPC OS 3.10.1 or later (Preferences → Info shows the version).",
         S.bold("2. Enable the beta features:") + " Preferences → Enhancements (Beta) →",
-        "     turn on " + S.cyan("Enable Enhancements") + " and then " + S.cyan("VST2 Support") + " (read the warning).",
+        "     turn on " + S.cyan("Enable Enhancements") + " and then " + S.cyan("External Plugin Support") + " (read the warning).",
         S.bold("3. Switch on developer mode:") + " Preferences → Info. Tap the version value 3 times,",
         "     then the serial number value 2 times, then the firmware version once.",
         "     Developer mode starts the MPC's SSH server.",
@@ -449,8 +452,9 @@ def explain(err, host, port, has_password):
 # ----------------------------------------------------------------------------------------------
 
 class Remote:
-    def __init__(self, host, user="root", port=22, password=None):
+    def __init__(self, host, user="root", port=22, password=None, alive_count=4):
         self.host = host
+        self.alive_count = alive_count  # unanswered 15 s keepalives before ssh gives up on the link
         self.user = user
         self.port = port
         self.password = password
@@ -489,7 +493,7 @@ class Remote:
         cmd = [self.ssh, "-p", str(self.port),
                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=" + null,
                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8",
-               "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+               "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=%d" % self.alive_count,
                "-o", "NumberOfPasswordPrompts=1"]
         if self.password is None:
             cmd += ["-o", "BatchMode=yes"]
@@ -1085,9 +1089,6 @@ def find_candidates(cwd=None, extra_roots=()):
 
 def extract_zip(zpath, dest):
     with zipfile.ZipFile(zpath) as z:
-        total = sum(i.file_size for i in z.infolist())
-        if total > MAX_ZIP_BYTES:
-            raise UsageError("%s expands to %s, which is too big for a plugin" % (zpath, human_size(total)))
         base = os.path.realpath(dest)
         for info in z.infolist():
             target = os.path.realpath(os.path.join(dest, info.filename))
@@ -1131,8 +1132,10 @@ def load_sources(source, workdir):
     return plugins
 
 
-def build_tar(lp):
-    """Tar the plugin folder with normalised owners and modes. Returns (bytes, {relpath: size})."""
+def build_tar(lp, library=None):
+    """Tar the plugin folder with normalised owners and modes. Returns (bytes, {relpath: size}).
+    library: the plugin's library path as the MPC will see it; the preset files (Presets/*.xpl) are pointed at it, as the MPC
+    only loads a preset that names the plugin's library by its exact path."""
     buf = io.BytesIO()
     sizes = {}
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tf:
@@ -1147,9 +1150,16 @@ def build_tar(lp):
                 with open(path, "rb") as fh:
                     head = fh.read(4)
                 ti.mode = 0o755 if head == b"\x7fELF" else 0o644
-                with open(path, "rb") as fh:
-                    tf.addfile(ti, fh)
-                sizes[arc[len(lp.folder) + 1:]] = ti.size
+                rel_arc = arc[len(lp.folder) + 1:]
+                if library and rel_arc.startswith(presets.PRESETS_FOLDER + "/") and rel_arc.lower().endswith(".xpl"):
+                    with open(path, "r", encoding="utf-8") as fh:
+                        body = presets.retarget_text(fh.read(), library).encode("utf-8")
+                    ti.size = len(body)
+                    tf.addfile(ti, io.BytesIO(body))
+                else:
+                    with open(path, "rb") as fh:
+                        tf.addfile(ti, fh)
+                sizes[rel_arc] = ti.size
 
         add(lp.path, lp.folder)
         for dirpath, dirnames, filenames in os.walk(lp.path):
@@ -1228,7 +1238,17 @@ def install(ctx, lp, replace):
         say("  %s %s" % (S.badc(S.bad), "This MPC needs an %s build and %s only contains %s." % (
             ctx.arch, lp.folder, "/".join(sorted(lp.builds)) or "nothing usable")))
         return False
-    data, sizes = build_tar(lp)
+    library = None
+    if os.path.isdir(os.path.join(lp.path, presets.PRESETS_FOLDER)):
+        if ctx.arch and ctx.arch in lp.builds:
+            library = vst + "/" + name + "/" + lp.builds[ctx.arch]
+        else:
+            say("  %s %s" % (S.warnc(S.warn), "The preset files in Presets/ cannot be pointed at this MPC's library (its processor is not known), "
+                                              "so they will not load. Built-in programs are not affected."))
+    data, sizes = build_tar(lp, library)
+    n_presets = sum(1 for k in sizes if k.startswith(presets.PRESETS_FOLDER + "/") and k.lower().endswith(".xpl"))
+    if library and n_presets:
+        say("  %s %s" % (S.good(S.ok), "%d preset file%s pointed at %s" % (n_presets, "" if n_presets == 1 else "s", library)))
     # The plugin is streamed as a tar and unpacked straight into a staging folder on the drive, so no zip
     # is ever copied over. While it is staged any old copy still occupies its space, so the whole new
     # plugin (plus filesystem block rounding) must fit in what is free right now.
@@ -1292,8 +1312,8 @@ def post_install_notes(ctx):
     if ctx.drive.noexec:
         notes.append(S.warnc(S.warn) + " " + ctx.drive.name + " is mounted noexec: the MPC may refuse to load plugins from it. "
                      "If the plugin does not appear, try the internal drive.")
-    notes.append(S.dim(S.info) + " On the MPC: Preferences → Enhancements (Beta) → Enable Enhancements + VST2 Support must be on.")
-    notes.append(S.dim(S.info) + " Then open a plugin browser: it is listed under External VST Plugins. "
+    notes.append(S.dim(S.info) + " On the MPC: Preferences → Enhancements (Beta) → Enable Enhancements + External Plugin Support must be on.")
+    notes.append(S.dim(S.info) + " Then open a plugin browser: it is listed under External Plugins. "
                  "If it was already loaded on a track, remove and re-add it (or restart the MPC).")
     say()
     for n in notes:
@@ -1355,6 +1375,29 @@ def action_add(ctx, sources, replace=False):
             say("  %s %s" % (S.dim(S.info), "Run the restart command to make the MPC rescan its plugins (unsaved data is lost)."))
             say()
     return all_ok
+
+
+def action_convert(sources, out_dir, make_zip, force):
+    """Convert community mpc-vst-plugins packages into SDK plugin folders saved in out_dir.
+    Returns the converted folders (ready for action_add), or None on failure."""
+    import legacy_convert
+    say()
+    with Step("Converting %d package%s" % (len(sources), "" if len(sources) == 1 else "s")) as st:
+        try:
+            results = legacy_convert.convert(sources, out_dir, make_zip, force)
+        except legacy_convert.ConvertError as e:
+            st.fail(str(e))
+            return None
+        st.done("%d plugin%s" % (len(results), "" if len(results) == 1 else "s"))
+    for r in results:
+        m = r["manifest"]
+        say("  %s %s %s  %s" % (S.good(S.ok), S.bold(m["name"]), m["version"], S.dim("saved to " + r["folder"])))
+        if r["zip"]:
+            say("    %s %s" % (S.dim(S.arrow), S.dim(r["zip"])))
+        for w in r["warnings"]:
+            say("    %s %s" % (S.warnc(S.warn), w))
+    say()
+    return [r["folder"] for r in results]
 
 
 def action_remove(ctx, names):
@@ -1500,7 +1543,7 @@ def action_restart(ctx, after_install=False):
             st.fail("service is '%s'; check the MPC screen" % (state or "unknown"))
             return False
         st.done("running again")
-    say("  %s %s" % (S.dim(S.info), "The MPC takes a little longer to finish loading. Your plugins appear under External VST Plugins."))
+    say("  %s %s" % (S.dim(S.info), "The MPC takes a little longer to finish loading. Your plugins appear under External Plugins."))
     say()
     return True
 
@@ -1546,8 +1589,8 @@ def action_doctor(ctx, drives):
             notes.append("under 20 MB free")
         notes.append("%s folder %s" % (PLUGINS_DIR, ("with %d plugin%s" % (len(plugins), "" if len(plugins) == 1 else "s")) if exists else "not created yet"))
         row(state, "%s: %s" % (d.name, ", ".join(notes)))
-    row("warn", "Enhancements and VST2 Support switches cannot be read remotely",
-        "On the MPC: Preferences → Enhancements (Beta) → Enable Enhancements, then VST2 Support.")
+    row("warn", "Enhancements and External Plugin Support switches cannot be read remotely",
+        "On the MPC: Preferences → Enhancements (Beta) → Enable Enhancements, then External Plugin Support.")
     say()
     panel("MPC health check", rows, "bad" if problems else "good")
     say()
@@ -1630,6 +1673,12 @@ def build_parser():
     a.add_argument("sources", nargs="*")
     u = sub.add_parser("update", parents=[common], help="install, replacing any existing copy without asking")
     u.add_argument("sources", nargs="*")
+    i = sub.add_parser("import", parents=[common], help="convert community mpc-vst-plugins packages to the SDK format, then install them")
+    i.add_argument("sources", nargs="+", help="release zip(s) or folder(s); give the armv7 and aarch64 zips of one plugin together")
+    i.add_argument("--out", default="converted", help="folder to save the converted plugins in (default ./converted)")
+    i.add_argument("--zip", action="store_true", help="also save a zip with INSTALL.txt for sharing")
+    i.add_argument("--replace", action="store_true", help="replace an installed copy without asking")
+    i.add_argument("--force", action="store_true", help="overwrite converted folders that already exist in --out")
     r = sub.add_parser("remove", parents=[common], help="delete installed plugins")
     r.add_argument("names", nargs="*")
     e = sub.add_parser("export", parents=[common], help="save installed plugins from the MPC as zip files")
@@ -1658,6 +1707,11 @@ def main(argv=None):
             return EXIT_USAGE_ERR
         host = ask("MPC IP address")
         if not host:
+            return EXIT_FAIL
+    converted = None
+    if args.command == "import":  # converting needs no MPC, so do it first and keep the result even if the upload fails
+        converted = action_convert(args.sources, args.out, args.zip, args.force)
+        if converted is None:
             return EXIT_FAIL
     password = args.password if args.password is not None else os.environ.get("MPC_SSH_PASSWORD")
     remote = Remote(host, args.user, args.port, password)
@@ -1704,6 +1758,8 @@ def main(argv=None):
             return EXIT_OK
         if cmd == "doctor":
             return EXIT_OK if action_doctor(ctx, drives) else EXIT_SETUP
+        if cmd == "import":
+            return EXIT_OK if action_add(ctx, converted, replace=args.replace) else EXIT_FAIL
         if cmd in ("add", "update"):
             return EXIT_OK if action_add(ctx, args.sources, replace=(cmd == "update")) else EXIT_FAIL
         if cmd == "remove":

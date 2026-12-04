@@ -19,6 +19,9 @@ Assets written to <dir> (see ui-kit/README.md for pictures and how to use each o
     toggle_on.png / toggle_off.png          64 x 32               pill switch for bool parameters (Button widget)
     button_on.png / button_off.png          120 x 44              push button with LED (Button widget + Label)
     seg2_on/off, seg3_on/off, seg4_on/off   122/80/58 x 40        radio segments for 2-, 3- and 4-way choices
+    tab_on.png / tab_off.png                160 x 56              desktop tab / page button: put a Text Label under it;
+                                                                  on = accent tint + underline, off = transparent
+    more_on.png / more_off.png              48 x 32               "..." button that opens a section's detail panel
     kit.json                                manifest: sizes, frame counts, theme colours
 
 Film strips are vertical: frame 0 (minimum) at the top. 127 frames gives bipolar strips an
@@ -34,7 +37,7 @@ import struct
 import sys
 import zlib
 
-KIT_VERSION = 1
+KIT_VERSION = 2
 
 # --------------------------------------------------------------------------------------------
 # Colours
@@ -428,6 +431,26 @@ def render_button(th, on, w=120, h=44, led=True):
     return c.rows(), w
 
 
+def render_tab(th, on, w=160, h=56):
+    """A tab or page button for desktop layouts. Transparent when off, so the caption Label drawn under it
+    shows; when on, a faint accent tint and an accent underline."""
+    c = Canvas(w, h)
+    if on:
+        rrect(c, 0, 0, w, h - 1, 6.0, with_alpha(th["accent"], 34))
+        rrect(c, 10, h - 6, w - 20, 4, 2.0, th["accent"])
+    return c.rows(), w
+
+
+def render_more(th, on, w=48, h=32):
+    """A '...' button: three dots, accent when the detail panel is open."""
+    c = Canvas(w, h)
+    rrect(c, 0, 0, w, h, 6.0, with_alpha(th["accent"], 40) if on else with_alpha(th["bodyLight"], 120))
+    dot = th["accent"] if on else th["pointer"]
+    for i in (-1, 0, 1):
+        circle(c, w / 2.0 + i * 9.0, h / 2.0, 2.6, dot)
+    return c.rows(), w
+
+
 # --------------------------------------------------------------------------------------------
 # Kit assembly
 # --------------------------------------------------------------------------------------------
@@ -452,6 +475,10 @@ def asset_table():
     for n, w in ((2, 122), (3, 80), (4, 58)):
         t["seg%d_on" % n] = (lambda th, w=w: render_button(th, True, w, 40, led=False)[0], (w, 40), 1)
         t["seg%d_off" % n] = (lambda th, w=w: render_button(th, False, w, 40, led=False)[0], (w, 40), 1)
+    t["tab_on"] = (lambda th: render_tab(th, True)[0], (160, 56), 1)
+    t["tab_off"] = (lambda th: render_tab(th, False)[0], (160, 56), 1)
+    t["more_on"] = (lambda th: render_more(th, True)[0], (48, 32), 1)
+    t["more_off"] = (lambda th: render_more(th, False)[0], (48, 32), 1)
     return t
 
 

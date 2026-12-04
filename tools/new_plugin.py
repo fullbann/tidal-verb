@@ -5,7 +5,7 @@ Usage:
     python tools/new_plugin.py "Wobble Bass" --vendor "Acme Audio" [--kind instrument|effect] [--dir plugins]
 
 Copies templates/<kind>/ to <dir>/<Name>/ and fills in the placeholders:
-    {{NAME}} {{CLASS}} {{VENDOR}} {{UID}} {{SLUG}} {{KIND}} {{IS_INSTRUMENT}} {{NUM_INPUTS}} {{NUM_OUTPUTS}}
+    {{NAME}} {{CLASS}} {{VENDOR}} {{UID}} {{SLUG}} {{KIND}} {{IS_INSTRUMENT}} {{NUM_INPUTS}} {{NUM_OUTPUTS}} {{SDK_VERSION}}
 
 Standard library only. Python 3.9+.
 """
@@ -20,6 +20,15 @@ import sys
 
 SDK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_DIR = os.path.join(SDK_ROOT, "templates")
+
+
+def sdk_version() -> str:
+    """The SDK version from <sdk>/VERSION (e.g. "1.2"), or "unknown" if the file is missing (same as build.py)."""
+    try:
+        with open(os.path.join(SDK_ROOT, "VERSION")) as f:
+            return f.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
 
 ILLEGAL_FILENAME_CHARS = '"#@,;:<>*^|?\\/'  # the exact set the MPC strips when it builds the folder name
 
@@ -126,12 +135,14 @@ def main() -> int:
         "NAME": name,
         "CLASS": make_class_name(name),
         "VENDOR": vendor,
+        "SHORT_NAME": name[:12].rstrip(),   # MPC Sample: the name shown in the Knob FX list
         "UID": make_uid(vendor, name),
         "SLUG": make_slug(name),
         "KIND": args.kind,
         "IS_INSTRUMENT": "true" if is_instrument else "false",
         "NUM_INPUTS": "0" if is_instrument else "2",
         "NUM_OUTPUTS": "2",
+        "SDK_VERSION": sdk_version(),   # plugin.json "sdk-version": the SDK this project was created with
     }
 
     created = []

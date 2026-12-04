@@ -1,7 +1,7 @@
 {
   "name": "Tidal Verb",
   "manufacturer": "Fullban",
-  "version": "1.6.0",
+  "version": "1.7.3",
   "kind": "effect",
   "uid": "FEwF",
   "numInputs": 2,
@@ -12,5 +12,34 @@
   "description": "Stereo reverb with ten types (Room to Abyss and a cascading-octave Cascade shimmer), plus Swirl, Warmth and Air controls.",
   "author": "Fullban",
   "url": "https://github.com/fullbann/tidal-verb",
-  "license": "MIT"
+  "license": "MIT",
+  "shortName": "TidalVrb",
+  "knobs": [
+    {
+      "parameter": 2,
+      "label": "Decay"
+    },
+    {
+      "parameter": 1,
+      "label": "Type"
+    },
+    {
+      "parameter": 0,
+      "label": "Level"
+    }
+  ],
+  "shiftKnobs": [
+    {
+      "parameter": 3,
+      "label": "Live"
+    },
+    {
+      "parameter": 9,
+      "label": "Air"
+    },
+    {
+      "parameter": 7,
+      "label": "Warmth"
+    }
+  ]
 }

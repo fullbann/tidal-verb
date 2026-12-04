@@ -26,6 +26,7 @@
 #include "dsp/delay_line.h"
 #include "dsp/onepole.h"
 #include "dsp/smoother.h"
+#include "dsp/tempo.h"
 
 #include <vector>
 #include <algorithm>
@@ -35,9 +36,30 @@ using namespace mpc::dsp;
 
 namespace {
 
-enum ParamIndex { kLevel = 0, kType, kDecay, kLiveliness, kTails, kSwirl, kSwirlRate, kWarmth, kMeter, kAir, kNumParams };
+enum ParamIndex { kLevel = 0, kType, kDecay, kLiveliness, kTails, kSwirl, kSwirlRate, kWarmth, kMeter, kAir, kOutput, kShimmer, kDrive, kPreDelay, kPreSync, kTempo, kNumParams };
 enum ReverbType { kRoom = 0, kHall, kSpring, kPlate, kModulated, kReverse, kHalo, kHaloPlus, kAbyss, kCascade, kNumTypes };
 
+#ifndef SHX_INJ
+#define SHX_INJ 0.4f
+#endif
+#ifndef SHX_MIX
+#define SHX_MIX 1.0f
+#endif
+#ifndef SHX_DRIVE
+#define SHX_DRIVE 1.5f
+#endif
+#ifndef SHX_BRIGHT
+#define SHX_BRIGHT 0.5f
+#endif
+#ifndef SHX_GUARD
+#define SHX_GUARD 8.0f
+#endif
+#ifndef SHX_CUT
+#define SHX_CUT 3500.0f
+#endif
+#ifndef AIR_K
+#define AIR_K 7.0f
+#endif
 constexpr int   kLines = 8;
 constexpr int   kSub   = 16;   // control-rate block (samples)
 
@@ -166,7 +188,7 @@ public:
         info.name         = "Tidal Verb";
         info.vendor       = "Fullban";
         info.uniqueId     = MPC_FOURCC(kUid[0], kUid[1], kUid[2], kUid[3]);
-        info.version      = 1060;
+        info.version      = 1073;
         info.isInstrument = false;
         info.numInputs    = 2;
         info.numOutputs   = 2;
@@ -191,20 +213,40 @@ public:
             addParam(m);
         }
         addParam(floatParam ("air",    "Air",         0.0f, 100.0f, 45.0f, "%", 0));   // high-shelf sparkle on the wet signal (appended in v1.3)
+        addParam(floatParam ("output", "Output",    -12.0f, 12.0f, 6.0f, "dB", 1));    // 1.7: level out (was a fixed +6 dB in 1.6.1)
+        addParam(floatParam ("shimmer", "Shimmer",   0.0f, 100.0f, 0.0f, "%", 0));     // 1.7: octave-up bloom on ANY type (adds to Halo's own)
+        addParam(floatParam ("drive",  "Drive",       0.0f, 100.0f, 0.0f, "%", 0));     // 1.7: warm tape-style saturation on the tail
+        addParam(floatParam ("predelay", "Pre-Delay", 0.0f, 250.0f, 0.0f, "ms", 0));   // 1.7: gap before the reverb starts
+        {   // 1.7.2: Pre-Delay locked to the tempo (Free = the Pre-Delay knob)
+            std::vector<std::string> sn; sn.push_back("Free");
+            for (const std::string& d : mpc::dsp::divisionNames()) sn.push_back(d);
+            addParam(choiceParam("presync", "Pre Sync", sn, 0));
+        }
+        {   // 1.7.3: read-only - the tempo the MPC gives the plugin (Sync follows it)
+            mpc::Param t = floatParam("tempo", "Tempo", 0.0f, 300.0f, 120.0f, "", 1);
+            t.automatable = false;
+            addParam(t);
+        }
         if (numParams() != kNumParams) mpc::log("TidalVerb: parameter count mismatch");
 
         //                                      level type            decay live tails swirl rate warm meter air
-        addProgram("Abyss",        { 40, (float)kAbyss,     100, 60, 1, 60, 40, 35, 0, 45 });
-        addProgram("Abyss Bright", { 40, (float)kAbyss,     100, 90, 1, 60, 40, 35, 0, 65 });
-        addProgram("Cascade",      { 45, (float)kCascade,   100, 100, 1, 50, 40, 20, 0, 55 });
-        addProgram("Halo Plus",    { 45, (float)kHaloPlus,  100, 100, 1, 0, 40, 0, 0, 50 });
-        addProgram("Halo",         { 40, (float)kHalo,      65, 70, 1, 0, 40, 0, 0, 40 });
-        addProgram("Hall",         { 35, (float)kHall,      55, 60, 1, 0, 40, 0, 0, 30 });
-        addProgram("Small Room",   { 30, (float)kRoom,      40, 55, 1, 0, 40, 0, 0, 25 });
-        addProgram("Spring Tank",  { 40, (float)kSpring,    50, 65, 1, 0, 40, 0, 0, 30 });
-        addProgram("Bright Plate", { 35, (float)kPlate,     50, 85, 1, 0, 40, 0, 0, 45 });
-        addProgram("Lush Mod",     { 40, (float)kModulated, 65, 55, 1, 0, 40, 0, 0, 35 });
-        addProgram("Swell",        { 45, (float)kReverse,   50, 60, 1, 0, 40, 0, 0, 30 });
+        addProgram("Abyss",        { 40, (float)kAbyss,     100, 60, 1, 60, 40, 35, 0, 45, 6, 0, 0, 0, 0 });
+        addProgram("Abyss Bright", { 40, (float)kAbyss,     100, 90, 1, 60, 40, 35, 0, 65, 6, 0, 0, 0, 0 });
+        addProgram("Cascade",      { 45, (float)kCascade,   100, 100, 1, 50, 40, 20, 0, 55, 6, 0, 0, 0, 0 });
+        addProgram("Halo Plus",    { 45, (float)kHaloPlus,  100, 100, 1, 0, 40, 0, 0, 50, 6, 0, 0, 0, 0 });
+        addProgram("Halo",         { 40, (float)kHalo,      65, 70, 1, 0, 40, 0, 0, 40, 6, 0, 0, 0, 0 });
+        addProgram("Hall",         { 35, (float)kHall,      55, 60, 1, 0, 40, 0, 0, 30, 6, 0, 0, 0, 0 });
+        addProgram("Small Room",   { 30, (float)kRoom,      40, 55, 1, 0, 40, 0, 0, 25, 6, 0, 0, 0, 0 });
+        addProgram("Spring Tank",  { 40, (float)kSpring,    50, 65, 1, 0, 40, 0, 0, 30, 6, 0, 0, 0, 0 });
+        addProgram("Bright Plate", { 35, (float)kPlate,     50, 85, 1, 0, 40, 0, 0, 45, 6, 0, 0, 0, 0 });
+        addProgram("Lush Mod",     { 40, (float)kModulated, 65, 55, 1, 0, 40, 0, 0, 35, 6, 0, 0, 0, 0 });
+        addProgram("Swell",        { 45, (float)kReverse,   50, 60, 1, 0, 40, 0, 0, 30, 6, 0, 0, 0, 0 });
+        // 1.7 presets:                          level type          decay live tails swirl rate warm meter air out shim drive pre
+        addProgram("Angel Shimmer", { 45, (float)kHall,      85, 80, 1,  0, 40, 10, 0, 60, 6, 70,  0,  40, 0 });
+        addProgram("Glass Cathedral", { 45, (float)kHaloPlus, 100, 95, 1, 0, 40,  0, 0, 70, 6, 40, 10,  60, 0 });
+        addProgram("Warm Abyss",    { 42, (float)kAbyss,    100, 55, 1, 60, 35, 45, 0, 35, 6, 25, 40,  20, 0 });
+        addProgram("Tape Plate",    { 35, (float)kPlate,     55, 70, 1,  0, 40, 30, 0, 40, 6,  0, 55,  15, 0 });
+        addProgram("Deep Bloom",    { 48, (float)kCascade,  100, 90, 1, 55, 30, 20, 0, 60, 6, 45, 20, 120, 0 });
     }
 
     void prepare(double sampleRate, int /*maxBlockSize*/) override
@@ -218,13 +260,14 @@ public:
         const int dispLen[kDisp] = { 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61 };
         for (int k = 0; k < kDisp; ++k) { disp_[k].prepare((int)((float)dispLen[k] * srScale_) + 2); disp_[k].g = 0.68f; }
         spring_.prepare((int)(0.06 * sampleRate) + 8);
-        for (int c = 0; c < 2; ++c) { shim_[c].prepare(); shim2_[c].prepare(); swirl_[c].prepare((int)(0.05 * sampleRate) + 8); }
+        for (int c = 0; c < 2; ++c) { shim_[c].prepare(); shim2_[c].prepare(); shx_[c].prepare(); shxRel_ = std::exp(-1.0f / (float)(0.2 * sampleRate)); shxLp_[c].setCutoff(SHX_CUT, sampleRate); shxLp2_[c].setCutoff(SHX_CUT, sampleRate); shxHp_[c].setCutoff(180.0f, sampleRate); swirl_[c].prepare((int)(0.05 * sampleRate) + 8); pre_[c].prepare((int)(1.05 * sampleRate) + 8); }
         for (int i = 0; i < 2; ++i) swirlPhase_[i] = 0.25f * (float)i;
         for (int c = 0; c < 2; ++c) { warmLp_[c].setCutoff(220.0f, sampleRate); shim3_[c].prepare(); }
         rev_[0].prepare(sampleRate); rev_[1].prepare(sampleRate);
         const double subRate = sampleRate / (double)kSub;
         swirlDepth_.setTime(120.0f, subRate); swirlRate_.setTime(200.0f, subRate); warm_.setTime(60.0f, subRate); air_.setTime(60.0f, subRate);
         for (int c = 0; c < 2; ++c) airLp_[c].setCutoff(3000.0f, sampleRate);
+        drive_.setTime(60.0f, subRate); pre_t_.setTime(200.0f, subRate);
         size_.setTime(150.0f, subRate);
         t60_.setTime(60.0f, subRate);
         damp_.setTime(60.0f, subRate);
@@ -235,8 +278,13 @@ public:
 
     // The Wet Level parameter is a live readout for the skin, not a setting: it shows fixed text
     // (its value is rewritten by the audio thread on every block).
-    bool formatValue(int index, float /*plainValue*/, std::string& out) override
+    bool formatValue(int index, float plainValue, std::string& out) override
     {
+        if (index == kOutput)   // 1.7: shows its sign, "+6.0 dB"
+        {
+            char b[24]; std::snprintf(b, sizeof(b), plainValue > 0.049f ? "+%.1f" : "%.1f", plainValue); out = b; return true;
+        }
+        if (index == kTempo) { char t[24]; std::snprintf(t, sizeof(t), "%.1f BPM", plainValue); out = t; return true; }
         if (index != kMeter) return false;
         out = "live";
         return true;
@@ -245,7 +293,7 @@ public:
     void reset() override
     {
         for (int i = 0; i < kLines; ++i) { line_[i].reset(); lp_[i].reset(); }
-        for (int c = 0; c < 2; ++c) { for (int k = 0; k < 4; ++k) diff_[c][k].reset(); shim_[c].reset(); shim2_[c].reset(); shim3_[c].reset(); swirl_[c].reset(); warmLp_[c].reset(); airLp_[c].reset(); rev_[c].reset(); }
+        for (int c = 0; c < 2; ++c) { for (int k = 0; k < 4; ++k) diff_[c][k].reset(); shim_[c].reset(); shim2_[c].reset(); shx_[c].reset(); shxOut_[c] = 0.0f; shim3_[c].reset(); swirl_[c].reset(); warmLp_[c].reset(); airLp_[c].reset(); rev_[c].reset(); }
         for (int k = 0; k < kDisp; ++k) disp_[k].reset();
         spring_.reset(); springLp_.reset(); springFb_ = 0.0f;
         shimOut_[0] = shimOut_[1] = 0.0f; meterPeak_ = 0.0f; meterEnv_ = 0.0f;
@@ -259,6 +307,7 @@ public:
         const TypeInfo& ti = kTypes[type];
         const bool tailsOn = getBool(kTails);
         const double sr = ctx.sampleRate;
+        const float outTarget = std::pow(10.0f, get(kOutput) / 20.0f);
 
         const float* inLp = ctx.inputs[0];
         const float* inRp = ctx.numInputs > 1 ? ctx.inputs[1] : ctx.inputs[0];
@@ -298,13 +347,19 @@ public:
                 g[i] = std::pow(10.0f, -3.0f * len[i] / (t60s * (float)sr));
                 lp_[i].setCoeff(lpA);
             }
-            const bool halo = ti.shim > 0.0f;
+            // 1.7 Shimmer knob: octave-up feedback on any type; on Halo types it adds to their own amount
+            // 1.7.1 Shimmer knob: its own octave-up loop on any type (Halo keeps its own as well)
+            const float shimAmt = get(kShimmer) * 0.01f;
+            const bool shx = shimAmt > 0.002f;
+            const float shxInj = SHX_INJ * shimAmt;     // fed back into the tank: the octave builds as it decays
+            const float shxMix = SHX_MIX * shimAmt;     // heard straight away in the wet
+            const float shimK = ti.shim;
+            const bool halo = shimK > 0.0f;
             const bool swirl = ti.swirl > 0.0f;
             // keep the wet level similar across types and decay settings (steady-state level ~ sqrt(T60 / delay length))
             const float avgLenSec = (1807.5f * size * srScale_) / (float)sr;
             const float inGain = mpc::clamp(kInK * std::sqrt(avgLenSec / t60s), 0.02f, 0.6f);
             const float lineScale = halo ? (ti.shim3 > 0.0f ? 0.84f : (ti.shim2 > 0.0f ? 0.90f : 0.94f)) : 1.0f;   // Halo feeds energy back, so the plain tank decays a little faster
-            const float shimK = ti.shim;
             swirlDepth_.setTarget(16.0f * get(kSwirl) * 0.01f);              // ms
             swirlRate_.setTarget(0.07f * std::pow(10.0f, get(kSwirlRate) * 0.01f));   // Hz
             warm_.setTarget(get(kWarmth) * 0.01f);
@@ -312,11 +367,26 @@ public:
             const float swirlSamples = swirlDepth_.process() * 0.001f * (float)sr;
             const float swirlInc = swirlRate_.process() / (float)sr;
             const float warm = warm_.process();
-            const float airG = air_.process() * 3.5f;   // up to about +13 dB above ~6 kHz
-            for (int c = 0; c < 2; ++c) { shim_[c].lpA = ti.shimBright; shim2_[c].lpA = ti.shimBright; shim3_[c].lpA = ti.shimBright; }
+            const float airG = air_.process() * AIR_K;   // up to about +13 dB above ~6 kHz
+            for (int c = 0; c < 2; ++c) { shx_[c].lpA = SHX_BRIGHT; shim_[c].lpA = ti.shimBright; shim2_[c].lpA = ti.shimBright; shim3_[c].lpA = ti.shimBright; }
             const float modDepth = ti.modDepth * srScale_;
             const float diffG = ti.diffuse;
             for (int c = 0; c < 2; ++c) for (int k = 0; k < 4; ++k) diff_[c][k].g = diffG;
+            drive_.setTarget(get(kDrive) * 0.01f);
+            {
+                float pms = get(kPreDelay);
+                const int ps = getInt(kPreSync);
+                if (ps > 0)
+                {
+                    pms = mpc::dsp::beatsToSeconds(mpc::dsp::divisionBeats(ps - 1), ctx.transport.bpm > 1.0 ? ctx.transport.bpm : 120.0) * 1000.0f;
+                    while (pms > 1000.0f) pms *= 0.5f;   // long notes at slow tempos fold down
+                }
+                pre_t_.setTarget(pms * 0.001f * (float)sr);
+            }
+            const float drv = drive_.process();
+            const float preS = pre_t_.process();
+            const float dK = 1.0f + 5.0f * drv;                 // drive into the saturator
+            const float dMake = (1.0f + 1.2f * drv) / dK;       // keep the level about the same
             const bool spring = (type == kSpring);
             const bool reverse = (type == kReverse);
 
@@ -332,9 +402,15 @@ public:
                 if (env_ > 0.0003f) hold_ = (int)holdSamples; else if (hold_ > 0) --hold_;
 
                 float xL = dryL, xR = dryR;
+                if (preS >= 1.0f)   // 1.7 Pre-Delay
+                {
+                    pre_[0].write(dryL); pre_[1].write(dryR);
+                    xL = pre_[0].readLinear(preS); xR = pre_[1].readLinear(preS);
+                }
+                else { pre_[0].write(dryL); pre_[1].write(dryR); }
                 if (spring)
                 {
-                    float m = 0.5f * (dryL + dryR);
+                    float m = 0.5f * (xL + xR);
                     float s = m + springFb_ * 0.45f;
                     for (int k = 0; k < kDisp; ++k) s = disp_[k].process(s);
                     spring_.write(s);
@@ -343,8 +419,8 @@ public:
                 }
                 else if (reverse)
                 {
-                    xL = rev_[0].process(dryL);
-                    xR = rev_[1].process(dryR);
+                    xL = rev_[0].process(xL);
+                    xR = rev_[1].process(xR);
                 }
 
                 // input diffusion
@@ -353,6 +429,13 @@ public:
                 // Halo: octave-up shifted wet is fed back into the network
                 float injL = 0.0f, injR = 0.0f;
                 if (halo) { injL = shimOut_[0]; injR = shimOut_[1]; }
+                if (shx)
+                {   // guard: the louder the shimmer already is, the less goes back in, so it always dies away
+                    const float lv = std::max(std::fabs(shxWet_[0]), std::fabs(shxWet_[1]));
+                    shxEnv_ = lv > shxEnv_ ? lv : shxEnv_ * shxRel_;
+                    const float gk = shxInj * mpc::clamp(1.0f - shxEnv_ * SHX_GUARD, 0.0f, 1.0f);
+                    injL += shxOut_[0] * gk; injR += shxOut_[1] * gk;
+                }
 
                 // read + damp + decay
                 float v[kLines], sum = 0.0f;
@@ -375,6 +458,17 @@ public:
                 float wetL = 0.0f, wetR = 0.0f;
                 for (int l = 0; l < kLines; l += 2) { wetL += v[l]; wetR += v[l + 1]; }
                 wetL *= 0.5f; wetR *= 0.5f;
+
+                if (shx)
+                {
+                    shxWet_[0] = wetL; shxWet_[1] = wetR;
+                    // only the part below ~3.5 kHz is shifted, so octaves never fold over the top and build up
+                    const float bL = shxHp_[0].process(shxLp2_[0].process(shxLp_[0].process(wetL))), bR = shxHp_[1].process(shxLp2_[1].process(shxLp_[1].process(wetR)));   // + high-pass: no DC / rumble round the loop
+                    shxOut_[0] = fastTanh(shx_[0].process(bL) * SHX_DRIVE) * (1.0f / SHX_DRIVE);
+                    shxOut_[1] = fastTanh(shx_[1].process(bR) * SHX_DRIVE) * (1.0f / SHX_DRIVE);
+                    wetL += shxOut_[0] * shxMix; wetR += shxOut_[1] * shxMix;
+                }
+                else { shxOut_[0] = shxOut_[1] = 0.0f; }
 
                 if (halo)
                 {
@@ -405,6 +499,12 @@ public:
                     wetR = 0.3f * wetR + 0.7f * vR;
                 }
 
+                if (drv > 0.001f)   // 1.7 Drive: soft tape saturation on the tail
+                {
+                    wetL = fastTanh(wetL * dK) * dMake;
+                    wetR = fastTanh(wetR * dK) * dMake;
+                }
+
                 if (warm > 0.0f)
                 {
                     wetL += warm * warmLp_[0].process(wetL);
@@ -426,8 +526,10 @@ public:
                 wetL = sanitize(wetL) * gateSm_;
                 wetR = sanitize(wetR) * gateSm_;
                 meterPeak_ = std::max(meterPeak_, std::max(std::fabs(wetL), std::fabs(wetR)));
-                outL[i] = dryL * dryG + wetL * wetG * 1.4f;
-                outR[i] = dryR * dryG + wetR * wetG * 1.4f;
+                // 1.6.1: +6 dB louder out, with a soft ceiling so it cannot clip past 0 dB
+                const float og = outGain_ += 0.002f * (outTarget - outGain_);   // ~10 ms glide
+                outL[i] = softCeil(og * (dryL * dryG + wetL * wetG * 1.4f));
+                outR[i] = softCeil(og * (dryR * dryG + wetR * wetG * 1.4f));
             }
         }
         // live level for the skin: wet output peak with a short fall time, -60..0 dB mapped to 0..1
@@ -435,10 +537,19 @@ public:
         meterPeak_ = 0.0f;
         const float db = 20.0f * std::log10(meterEnv_ + 1.0e-6f);
         setNormalised(kMeter, mpc::clamp((db + 60.0f) * (1.0f / 60.0f), 0.0f, 1.0f));
+        setNormalised(kTempo, mpc::clamp((float)ctx.transport.bpm / 300.0f, 0.0f, 1.0f));
         (void)gate_;
     }
 
 private:
+    float outGain_ = 2.0f;
+    static inline float softCeil(float x)   // straight up to 0.7, then bends smoothly towards 1.0
+    {
+        const float a = std::fabs(x);
+        if (a <= 0.7f) return x;
+        const float y = 0.7f + 0.3f * std::tanh((a - 0.7f) * (1.0f / 0.3f));
+        return x < 0.0f ? -y : y;
+    }
     static constexpr int kDisp = 12;
     static constexpr float kInK = 1.9f;
 
@@ -450,6 +561,7 @@ private:
         t60_.snap(mpc::clamp(0.3f * std::pow(20.0f, get(kDecay) * 0.01f) * ti.decay, 0.1f, 14.0f));
         damp_.snap(cutoffFor(type, get(kLiveliness) * 0.01f, sampleRate()));
         swirlDepth_.snap(16.0f * get(kSwirl) * 0.01f);
+        drive_.snap(get(kDrive) * 0.01f); pre_t_.snap(get(kPreDelay) * 0.001f * (float)sampleRate()); pre_[0].reset(); pre_[1].reset();
         swirlRate_.snap(0.07f * std::pow(10.0f, get(kSwirlRate) * 0.01f));
         warm_.snap(get(kWarmth) * 0.01f);
         air_.snap(get(kAir) * 0.01f);
@@ -460,7 +572,7 @@ private:
     void clearTank()
     {
         for (int i = 0; i < kLines; ++i) { line_[i].reset(); lp_[i].reset(); }
-        for (int c = 0; c < 2; ++c) { shim_[c].reset(); shim2_[c].reset(); shim3_[c].reset(); swirl_[c].reset(); rev_[c].reset(); for (int k = 0; k < 4; ++k) diff_[c][k].reset(); }
+        for (int c = 0; c < 2; ++c) { shim_[c].reset(); shim2_[c].reset(); shx_[c].reset(); shxOut_[c] = 0.0f; shim3_[c].reset(); swirl_[c].reset(); rev_[c].reset(); for (int k = 0; k < 4; ++k) diff_[c][k].reset(); }
         for (int k = 0; k < kDisp; ++k) disp_[k].reset();
         spring_.reset(); springLp_.reset(); springFb_ = 0.0f;
         shimOut_[0] = shimOut_[1] = 0.0f;
@@ -476,12 +588,17 @@ private:
     DelayLine spring_;
     OnePoleLP springLp_;
     float springFb_ = 0.0f;
-    OctaveUp shim_[2], shim2_[2], shim3_[2];
+    OctaveUp shim_[2], shim2_[2], shim3_[2], shx_[2];
+    float shxOut_[2] = {0.0f, 0.0f};
+    float shxEnv_ = 0.0f, shxRel_ = 0.9999f, shxWet_[2] = {0.0f, 0.0f};
+    OnePoleLP shxLp_[2], shxLp2_[2];
+    OnePoleHP shxHp_[2];
     OnePoleLP warmLp_[2];
     Smoother swirlDepth_, swirlRate_, warm_, air_;
     OnePoleLP airLp_[2];
     float meterPeak_ = 0.0f, meterEnv_ = 0.0f;
-    DelayLine swirl_[2];
+    DelayLine swirl_[2], pre_[2];
+    Smoother drive_, pre_t_;
     float swirlPhase_[2] = { 0.0f, 0.25f };
     float shimOut_[2] = { 0.0f, 0.0f };
     ReverseGrains rev_[2];

@@ -861,6 +861,169 @@ static int runDump(const std::string& path)
 }
 
 // ===========================================================================
+// describe / state (used by tools/presets.py)
+// ===========================================================================
+
+static const int kSdkToolsMagic = 0x4D506373;   // 'MPcs', see framework/mpc_plugin.h
+
+// The plugin's own JSON description (every parameter's id, kind, range and default, and its built-in programs), asking
+// it through the SDK tools interface. Empty if the plugin was not built with a framework that has it.
+static std::string sdkDescribe(AEffect* e)
+{
+    void* ptr = nullptr;
+    VstIntPtr n = disp(e, effVendorSpecific, kSdkToolsMagic, 1, &ptr);
+    if (n <= 0 || ptr == nullptr) return std::string();
+    return std::string(static_cast<const char*>(ptr), (size_t)n);
+}
+
+static int runDescribe(const std::string& path)
+{
+    Report rep;
+    rep.print = false;
+    Plug p;
+    p.path = path;
+    if (!mpcLoad(p, rep, 44100.0, 128))
+    {
+        std::fprintf(stderr, "host_sim: could not load %s (see FAIL lines above)\n", path.c_str());
+        return 1;
+    }
+    setPhase("describe");
+    std::string j = sdkDescribe(p.e);
+    // The VST2 facts the host sees, which presets are checked against.
+    std::string out;
+    if (j.empty())
+    {
+        std::fprintf(stderr, "host_sim: this plugin does not answer the SDK tools query: rebuild it with this version of the SDK\n");
+        mpcClose(p);
+        return 1;
+    }
+    out = j.substr(0, j.size() - 1) + ",\"vst\":{\"uniqueID\":" + std::to_string((long long)(uint32_t)p.e->uniqueID) +
+          ",\"version\":" + std::to_string((long)p.e->version) + ",\"numPrograms\":" + std::to_string((long)p.e->numPrograms) +
+          ",\"numParams\":" + std::to_string((long)p.e->numParams) + ",\"hasChunks\":" + (p.hasChunks ? "true" : "false") + "}}\n";
+    mpcClose(p);
+    std::fputs(out.c_str(), stdout);
+    std::fflush(stdout);
+    return 0;
+}
+
+static const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static std::string b64encode(const uint8_t* d, size_t n)
+{
+    std::string o;
+    for (size_t i = 0; i < n; i += 3)
+    {
+        uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        o += kB64[(v >> 18) & 63]; o += kB64[(v >> 12) & 63];
+        o += i + 1 < n ? kB64[(v >> 6) & 63] : '='; o += i + 2 < n ? kB64[v & 63] : '=';
+    }
+    return o;
+}
+
+static bool b64decode(const std::string& s, std::vector<uint8_t>& out)
+{
+    out.clear();
+    uint32_t acc = 0; int bits = 0;
+    for (char c : s)
+    {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        const char* q = std::strchr(kB64, c);
+        if (!q || c == 0) return false;
+        acc = acc << 6 | (uint32_t)(q - kB64); bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)(acc >> bits)); acc &= (1u << bits) - 1; }
+    }
+    return true;
+}
+
+// state: lines on stdin, answers on stdout (one per line), so no JSON parser is needed here.
+//   BUILD <plain value per parameter, in order>   ->  CHUNK <base64 of effGetChunk(0) after setting those values>
+//   READ <base64 chunk>                          ->  VALUES <plain value per parameter after effSetChunk(0, chunk)>
+//   Each starts from a freshly loaded plugin state (its defaults), so lines do not affect each other.
+static int runState(const std::string& path)
+{
+    Report rep;
+    rep.print = false;
+    Plug p;
+    p.path = path;
+    if (!mpcLoad(p, rep, 44100.0, 128))
+    {
+        std::fprintf(stderr, "host_sim: could not load %s (see FAIL lines above)\n", path.c_str());
+        return 1;
+    }
+    AEffect* e = p.e;
+    if (sdkDescribe(e).empty())
+    {
+        std::fprintf(stderr, "host_sim: this plugin does not answer the SDK tools query: rebuild it with this version of the SDK\n");
+        mpcClose(p);
+        return 1;
+    }
+    if (!p.hasChunks)
+    {
+        std::fprintf(stderr, "host_sim: the plugin does not use chunks (effFlagsProgramChunks), so there is no state to put in a preset\n");
+        mpcClose(p);
+        return 1;
+    }
+    // The state the plugin starts in, to come back to for every line.
+    std::vector<uint8_t> base;
+    {
+        void* ptr = nullptr;
+        VstIntPtr n = disp(e, effGetChunk, 0, 0, &ptr);
+        if (n > 0 && ptr) base.assign((const uint8_t*)ptr, (const uint8_t*)ptr + n);
+    }
+    const int numParams = e->numParams;
+    char* line = nullptr;
+    size_t cap = 0;
+    ssize_t len;
+    int status = 0;
+    // getline needs <stdio.h>; lines can be long (a chunk is a few KB)
+    while ((len = getline(&line, &cap, stdin)) >= 0)
+    {
+        std::string text(line, (size_t)len);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        if (text.empty()) continue;
+        if (!base.empty()) disp(e, effSetChunk, 0, (VstIntPtr)base.size(), base.data());
+        if (text.compare(0, 6, "BUILD ") == 0)
+        {
+            std::vector<float> vals((size_t)numParams, 0.0f);
+            const char* c = text.c_str() + 6;
+            for (int i = 0; i < numParams; ++i)
+            {
+                char* end = nullptr;
+                vals[(size_t)i] = std::strtof(c, &end);
+                if (end == c) { std::fprintf(stderr, "host_sim: BUILD needs %d values\n", numParams); status = 1; break; }
+                c = end;
+            }
+            if (status) break;
+            std::vector<uint8_t> buf(sizeof(int32_t) + sizeof(float) * (size_t)numParams);
+            int32_t n = numParams;
+            std::memcpy(buf.data(), &n, sizeof(n));
+            std::memcpy(buf.data() + sizeof(n), vals.data(), sizeof(float) * (size_t)numParams);
+            disp(e, effVendorSpecific, kSdkToolsMagic, 2, buf.data());
+            void* ptr = nullptr;
+            VstIntPtr got = disp(e, effGetChunk, 0, 0, &ptr);
+            if (got <= 0 || !ptr) { std::fprintf(stderr, "host_sim: effGetChunk returned nothing\n"); status = 1; break; }
+            std::printf("CHUNK %s\n", b64encode((const uint8_t*)ptr, (size_t)got).c_str());
+        }
+        else if (text.compare(0, 5, "READ ") == 0)
+        {
+            std::vector<uint8_t> chunk;
+            if (!b64decode(text.substr(5), chunk) || chunk.empty()) { std::printf("ERROR bad base64\n"); std::fflush(stdout); continue; }
+            disp(e, effSetChunk, 0, (VstIntPtr)chunk.size(), chunk.data());
+            std::vector<float> plain((size_t)numParams, 0.0f);
+            disp(e, effVendorSpecific, kSdkToolsMagic, 3, plain.data());
+            std::printf("VALUES");
+            for (int i = 0; i < numParams; ++i) std::printf(" %.9g", (double)plain[(size_t)i]);
+            std::printf("\n");
+        }
+        else { std::fprintf(stderr, "host_sim: unknown state command: %s\n", text.c_str()); status = 1; break; }
+        std::fflush(stdout);
+    }
+    std::free(line);
+    mpcClose(p);
+    return status;
+}
+
+// ===========================================================================
 // test
 // ===========================================================================
 
@@ -1387,6 +1550,12 @@ static void usage()
         "host_sim - a tiny host that behaves like the Akai MPC's VST2 host\n\n"
         "  host_sim <plugin.dylib|.so|.dll> dump\n"
         "      print params.json (name, vendor, uid, programs, parameters with inferred kinds)\n\n"
+        "  host_sim <plugin> describe\n"
+        "      print the SDK tools description of the plugin: every parameter's id, kind, range, default, and its\n"
+        "      built-in programs (SDK plugins only; used by tools/presets.py)\n\n"
+        "  host_sim <plugin> state\n"
+        "      read lines from stdin: 'BUILD v1 v2 ...' (plain values) prints 'CHUNK <base64>', 'READ <base64>' prints\n"
+        "      'VALUES v1 v2 ...' (what the plugin holds after loading that chunk). Used by tools/presets.py\n\n"
         "  host_sim <plugin> test [options]\n"
         "      --seconds N     length of the main render (default 2)\n"
         "      --sr N          sample rate (default 44100, the MPC's rate)\n"
@@ -1411,6 +1580,8 @@ int main(int argc, char** argv)
         for (int i = 3; i < argc; ++i) if (!std::strcmp(argv[i], "--verbose")) g.verbose = true;
         return runDump(path);
     }
+    if (cmd == "describe") return runDescribe(path);
+    if (cmd == "state") return runState(path);
     if (cmd != "test") { usage(); return 1; }
 
     TestOptions opt;
