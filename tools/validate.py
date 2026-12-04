@@ -10,8 +10,15 @@ Checks (printed as OK / WARN / ERROR lines; exit code 1 when any ERROR, --strict
   * folder name equals "<manufacturer> - VST - <name>" (the MPC looks skins up by that name)
   * each .so: ELF magic, class, machine (ARM / AArch64), ET_DYN, DT_NEEDED libraries, GLIBC / GLIBCXX
     symbol-version requirements, exported VSTPluginMain   (pure-python ELF parsing, no dependencies)
+  * desktop builds (optional macOS-arm64 / macOS-intel64 / windows-intel64 / windows-arm64 keys): the library exists
+    inside the folder, is a Mach-O (in a .vst bundle with an Info.plist) or PE DLL of the right CPU, exports VSTPluginMain
   * params.json (what the binary reports) agrees with plugin.json: uid, name, vendor, kind, I/O counts
+  * MPC Sample Knob FX: shortName, knobs / shiftKnobs (up to 3 each, parameter indices in range, labels),
+    printed as the resolved knob -> parameter mapping
   * Plugin Skins: TUI.json / Q-Links.json structure, parameter handles in range, Q-Link values, tabs, images
+  * desktop GUI layouts (GUI.json, GUI-Popout.json, GUI-ProgramEdit.json, optional): structure, tab components,
+    imports, parameter handles, images, sizes (Program Edit panel height), touch-only actions
+  * Presets/ (MPC preset files, if any): names and numbers, the plugin each file is for, its saved state
   * version.xml: parses; <uiversion> must be <= 0.1.0.0
 
 Standard library only; Python 3.9+.
@@ -36,6 +43,14 @@ MAX_TABS = 32
 ILLEGAL_FILENAME_CHARS = '"#@,;:<>*^|?\\/'  # the exact set the MPC strips when it builds the folder name
 REQUIRED_PLUGIN_KEYS = ("name", "manufacturer", "version", "kind", "uid", "numInputs", "numOutputs", "file32", "file64")
 
+# plugin.json key -> (kind, machine): Mach-O cputype, or PE machine
+DESKTOP_KEYS = {
+    "macOS-arm64": ("macho", 0x0100000C),
+    "macOS-intel64": ("macho", 0x01000007),
+    "windows-intel64": ("pe", 0x8664),
+    "windows-arm64": ("pe", 0xAA64),
+}
+
 EM_ARM, EM_AARCH64 = 40, 183
 ET_DYN = 3
 SHT_DYNSYM, SHT_DYNAMIC, SHT_GNU_VERNEED = 11, 6, 0x6FFFFFFE
@@ -49,6 +64,9 @@ class Report:
 
     def ok(self, msg):
         print("OK     " + msg)
+
+    def note(self, msg):
+        print("NOTE   " + msg)
 
     def warn(self, msg):
         self.warnings += 1
@@ -322,6 +340,8 @@ def check_plugin_json(rep, folder):
     for k in ("name", "manufacturer", "version", "file32", "file64"):
         if k in pj and (not isinstance(pj[k], str) or not pj[k].strip()):
             rep.error('plugin.json "%s" must be a non-empty string' % k)
+    if "format" in pj and pj["format"] != "vst2":
+        rep.warn('plugin.json "format" should be "vst2", got %s' % json.dumps(pj["format"]))
     if "kind" in pj and pj["kind"] not in ("instrument", "effect"):
         rep.error('plugin.json "kind" must be "instrument" or "effect", got %s' % json.dumps(pj["kind"]))
     for k in ("numInputs", "numOutputs"):
@@ -409,6 +429,106 @@ def check_params(rep, params_path, pj):
 
 
 # --------------------------------------------------------------------------------------------
+# MPC Sample Knob FX (plugin.json "shortName", "knobs", "shiftKnobs"; see docs/knob-fx.md)
+# --------------------------------------------------------------------------------------------
+KNOBS_PER_STATE = 3
+SHORT_NAME_MAX = 12
+KNOB_LABEL_WARN = 8
+
+
+def check_knob_fx(rep, pj, params):
+    """params is the parsed params.json, or None when it is not available."""
+    if pj is None:
+        return
+    is_effect = pj.get("kind") == "effect"
+    keys = [k for k in ("shortName", "knobs", "shiftKnobs") if k in pj]
+    if not is_effect:
+        if keys:
+            rep.warn("plugin.json %s: only effects are loaded as Knob FX on the MPC Sample, which does not load "
+                     "instruments; these keys are ignored" % ", ".join('"%s"' % k for k in keys))
+        return
+
+    if "shortName" in pj:
+        short = pj["shortName"]
+        if not isinstance(short, str) or not short.strip():
+            rep.error('plugin.json "shortName" must be a non-empty string')
+        elif len(short) > SHORT_NAME_MAX:
+            rep.warn('plugin.json "shortName" %s is %d characters; the MPC Sample shows it uncut where there is '
+                     'room for about %d' % (json.dumps(short), len(short), SHORT_NAME_MAX))
+
+    if "knobs" not in pj and "shiftKnobs" not in pj:
+        rep.warn('plugin.json has no "knobs" or "shiftKnobs": on the MPC Sample the Knob FX knobs will control '
+                 'parameters 0-5 labelled "Param 1".."Param 6". Map the 6 most useful parameters (docs/knob-fx.md)')
+        return
+
+    plist = params.get("params") if isinstance(params, dict) else None
+    if not isinstance(plist, list):
+        plist = None
+        rep.warn("params.json not available; Knob FX parameter indices not checked against the binary")
+
+    seen = {}
+    any_shift = False
+    for key, state in (("knobs", ""), ("shiftKnobs", "SHIFT ")):
+        if key not in pj:
+            continue
+        knobs = pj[key]
+        if not isinstance(knobs, list):
+            rep.error('plugin.json "%s" must be an array of up to %d objects' % (key, KNOBS_PER_STATE))
+            continue
+        if len(knobs) > KNOBS_PER_STATE:
+            rep.error('plugin.json "%s" has %d entries; the MPC Sample has %d knobs and ignores the rest'
+                      % (key, len(knobs), KNOBS_PER_STATE))
+        for i, entry in enumerate(knobs[:KNOBS_PER_STATE]):
+            where = '%sknob %d (%s[%d])' % (state, i + 1, key, i)
+            if not isinstance(entry, dict):
+                rep.error('%s must be an object such as {"parameter": 0, "label": "Drive"}, got %s'
+                          % (where, json.dumps(entry)))
+                continue
+            unknown = sorted(set(entry) - {"parameter", "label"})
+            if unknown:
+                rep.warn("%s has unknown key%s %s; only \"parameter\" and \"label\" are read"
+                         % (where, "" if len(unknown) == 1 else "s", ", ".join(json.dumps(k) for k in unknown)))
+            label = entry.get("label")
+            if label is not None and not isinstance(label, str):
+                rep.error("%s label must be a string, got %s" % (where, json.dumps(label)))
+                label = None
+            if "parameter" not in entry:
+                if label:
+                    rep.warn("%s has a label but no parameter, so it is unassigned and the label is not shown" % where)
+                else:
+                    rep.ok("%s: unassigned" % where)
+                continue
+            index = entry["parameter"]
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                rep.error('%s "parameter" must be a whole number >= 0 (0-based parameter index), got %s; '
+                          'the MPC Sample leaves the knob unassigned' % (where, json.dumps(index)))
+                continue
+            if key == "shiftKnobs":
+                any_shift = True
+            if index in seen:
+                rep.warn("%s controls parameter %d, which %s also controls" % (where, index, seen[index]))
+            seen.setdefault(index, where)
+            if not label:
+                rep.warn('%s has no label: the MPC Sample shows "Param %d", not the parameter\'s name' % (where, index + 1))
+            elif len(label) > KNOB_LABEL_WARN:
+                rep.warn("%s label %s is %d characters; three knobs share a 320-pixel screen, keep labels to about %d"
+                         % (where, json.dumps(label), len(label), KNOB_LABEL_WARN))
+            if plist is None:
+                rep.ok("%s -> parameter %d %s" % (where, index, json.dumps(label or "Param %d" % (index + 1))))
+                continue
+            if index >= len(plist):
+                rep.error("%s -> parameter %d, but the plugin has %d parameters (0-%d); the knob would be unassigned"
+                          % (where, index, len(plist), len(plist) - 1))
+                continue
+            p = plist[index] if isinstance(plist[index], dict) else {}
+            rep.ok('%s -> [%d] %s, label %s, value "%s"'
+                   % (where, index, json.dumps(p.get("name", "")), json.dumps(label or "Param %d" % (index + 1)),
+                      p.get("display", "")))
+    if "shiftKnobs" in pj and not any_shift:
+        rep.ok("no SHIFT knobs assigned (the MPC Sample hides its SHIFT indicator)")
+
+
+# --------------------------------------------------------------------------------------------
 # Plugin Skins
 # --------------------------------------------------------------------------------------------
 PARAM_HANDLE_RE = re.compile(r"(?:^|/)Parameter (\d+)$")
@@ -425,6 +545,67 @@ def walk(value, path=""):
         for i, v in enumerate(value):
             for item in walk(v, path + "[%d]" % i):
                 yield item
+
+
+def parse_box(text):
+    try:
+        x, y, w, h = [float(v) for v in str(text).split()]
+        return (x, y, x + w, y + h)
+    except ValueError:
+        return None
+
+
+def check_qlink_rects(rep, tabs):
+    """Each tab's Q-Link group rectangles (qlinkBoundsData) must enclose the controls of their group cleanly: none may
+    cut through a control, run off the 1280 x 628 tab area, or sit unevenly around what it encloses."""
+    problems = 0
+    for ti, tab in enumerate(tabs):
+        if not isinstance(tab, dict):
+            continue
+        rects = [parse_box(r) for r in tab.get("qlinkBoundsData") or []]
+        comp = tab.get("componentDefinition")
+        children = comp.get("componentsData") if isinstance(comp, dict) else None
+        if not rects or not isinstance(children, list):
+            continue
+        name = tab.get("tabName", "tab %d" % (ti + 1))
+        boxes = []
+        for ch in children:
+            try:
+                b = ch["bounds"]
+                if b.get("boundsType", "Absolute") != "Absolute":
+                    continue
+                box = parse_box(b["bounds"])
+                label = ch["componentData"]["name"]
+            except (KeyError, TypeError, AttributeError):
+                continue
+            if box and (box[2] - box[0]) * (box[3] - box[1]) < 0.5 * 1280 * 628:   # not a full-tab background image
+                boxes.append((label, box))
+        for ri, r in enumerate(rects):
+            if r is None:
+                continue
+            if r[0] < 0 or r[1] < 0 or r[2] > 1280 or r[3] > 628:
+                rep.warn('Tab "%s": Q-Link rectangle %d runs off the 1280 x 628 tab area' % (name, ri + 1))
+                problems += 1
+            inside = []
+            for label, b in boxes:
+                ix, iy = min(r[2], b[2]) - max(r[0], b[0]), min(r[3], b[3]) - max(r[1], b[1])
+                if ix <= 0 or iy <= 0:
+                    continue
+                if b[0] >= r[0] and b[1] >= r[1] and b[2] <= r[2] and b[3] <= r[3]:
+                    inside.append(b)
+                else:
+                    rep.warn('Tab "%s": Q-Link rectangle %d cuts through the control "%s" (it overlaps it but does not enclose it). '
+                             'Make the rectangle enclose the whole group, or move the control.' % (name, ri + 1, label))
+                    problems += 1
+            if inside:
+                gaps = (min(b[0] for b in inside) - r[0], min(b[1] for b in inside) - r[1],
+                        r[2] - max(b[2] for b in inside), r[3] - max(b[3] for b in inside))
+                if max(gaps[0], gaps[2]) - min(gaps[0], gaps[2]) > 12 or max(gaps[1], gaps[3]) - min(gaps[1], gaps[3]) > 12:
+                    rep.warn('Tab "%s": Q-Link rectangle %d sits unevenly around its controls (gaps left %d, top %d, right %d, bottom %d px); '
+                             'give it the same gap on every side' % ((name, ri + 1) + tuple(int(g) for g in gaps)))
+                    problems += 1
+    if not problems:
+        rep.ok("TUI.json: Q-Link group rectangles enclose their controls evenly")
 
 
 def check_skins(rep, skins_dir, nparams):
@@ -451,6 +632,8 @@ def check_skins(rep, skins_dir, nparams):
                     rep.error("TUI.json: pageData.tabs must be a non-empty array")
                 else:
                     tabs_in_tui = len(tabs)
+                    check_qlink_rects(rep, tabs)
+                    check_bindings(rep, "TUI.json", page)
                     if len(tabs) > MAX_TABS:
                         rep.error("TUI.json: %d tabs; at most %d are supported" % (len(tabs), MAX_TABS))
                     seen = {}
@@ -535,6 +718,358 @@ def check_skins(rep, skins_dir, nparams):
 
 
 # --------------------------------------------------------------------------------------------
+# Desktop GUI layouts (GUI.json, GUI-Popout.json, GUI-ProgramEdit.json): docs/desktop-gui.md
+# --------------------------------------------------------------------------------------------
+GUI_FILE_RE = re.compile(r"^GUI(-Popout|-ProgramEdit)?( - .+)?\.json$")
+IMAGE_KEYS = ("/filmStrip", "/image", "/onImage", "/offImage")
+
+
+def load_component_defs(path, seen=None):
+    """Names defined by a component-definitions object in the file at path, following importFiles
+    (relative to each file's folder). Returns (names, missing_imports, images) where images are
+    (image path, folder it is relative to)."""
+    seen = set() if seen is None else seen
+    names, missing, images = set(), [], []
+    real = os.path.realpath(path)
+    if real in seen:
+        return names, missing, images
+    seen.add(real)
+    try:
+        data = load_json_last_wins(path)
+    except (OSError, ValueError):
+        return names, [path], images
+    defs = data.get("pageData", {}).get("componentDefinitions") if "pageData" in data else data
+    if not isinstance(defs, dict):
+        return names, missing, images
+    folder = os.path.dirname(path)
+    for entry in defs.get("localComponentDefinitions") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+            names.add(entry["key"])
+    for p, v in walk(defs.get("localComponentDefinitions")):
+        if isinstance(v, str) and v and v != "Invalid" and p.endswith(IMAGE_KEYS):
+            images.append((v, folder))
+    for imp in defs.get("importFiles") or []:
+        if not isinstance(imp, str):
+            continue
+        full = os.path.normpath(os.path.join(folder, imp))
+        if not os.path.isfile(full):
+            missing.append(imp)
+            continue
+        n, m, im = load_component_defs(full, seen)
+        names |= n
+        missing += m
+        images += im
+    return names, missing, images
+
+
+def remap_of(entry):
+    """{handle: target} of an entry's handle remapping."""
+    try:
+        return {m["key"]: m["value"] for m in entry["handle remapping"]["map"]}
+    except (KeyError, TypeError):
+        return {}
+
+
+def check_bindings(rep, fname, page):
+    """Mistakes that leave a skin's controls blank without any error from the MPC:
+    - a Label draws its text only while its handle is valid, even a "Text" label, so a heading bound to "Invalid",
+      or left on "Data" at the root of a tab (where "Data" is no parameter), shows nothing;
+    - a GuiComboBox (or a GuiButton radio group) only lists choices for a parameter that has replacementStrings
+      in the same file, because a VST2 parameter has no steps of its own."""
+    defs = {}
+    for e in (page.get("componentDefinitions") or {}).get("localComponentDefinitions") or []:
+        if isinstance(e, dict) and isinstance(e.get("value"), dict):
+            defs[e.get("key")] = e["value"]
+    roots = []
+    for t in page.get("tabs") or []:
+        if isinstance(t, dict):
+            if isinstance(t.get("componentDefinition"), dict):
+                roots.append(t["componentDefinition"])
+            elif t.get("componentName") in defs:
+                roots.append(defs[t["componentName"]])
+    replaced = {r.get("key") for r in page.get("replacementStrings") or [] if isinstance(r, dict)}
+
+    def children(comp):
+        return [c for c in (comp.get("componentsData") or []) if isinstance(c, dict)] if isinstance(comp, dict) else []
+
+    def needs_steps(type_, data, seen=()):
+        """True when this component (or one inside it, bound to "Data") is a combo box or radio group."""
+        if type_ == "GuiComboBox" or (type_ == "GuiButton" and isinstance(data, dict) and data.get("numButtonsInGroup", 1) > 1):
+            return True
+        if type_ in defs and type_ not in seen:
+            for c in children(defs[type_]):
+                cd = c.get("componentData") or {}
+                inner = cd.get("data") if isinstance(cd.get("data"), dict) else {}
+                if inner.get("handleName") == "Data" and remap_of(c).get("Data", "Data") == "Data" \
+                        and needs_steps(cd.get("type"), inner, seen + (type_,)):
+                    return True
+        return False
+
+    blank, unstepped = [], set()
+    root_ids = {id(r) for r in roots}
+    unique = {id(c): c for c in list(defs.values()) + roots}
+    for comp in unique.values():
+        for c in children(comp):
+            cd = c.get("componentData") or {}
+            data = cd.get("data") if isinstance(cd.get("data"), dict) else {}
+            handle = remap_of(c).get(data.get("handleName"), data.get("handleName"))
+            if cd.get("type") == "Label" and data.get("type") == "Text" and \
+                    (handle == "Invalid" or (handle == "Data" and id(comp) in root_ids)):
+                blank.append(data.get("text", cd.get("name")))
+            if isinstance(handle, str) and handle.startswith("Parameter ") and handle not in replaced \
+                    and needs_steps(cd.get("type"), data):
+                unstepped.add(handle)
+    if blank:
+        rep.warn('%s: text label%s %s will be blank: a Label draws nothing while its handle is invalid. Remap its "Data" '
+                 'to "Parameter 0" (docs/ui-reference.md 6.3)' % (fname, "" if len(blank) == 1 else "s",
+                                                                 ", ".join('"%s"' % b for b in blank[:6])))
+    for h in sorted(unstepped):
+        rep.warn('%s: a drop-down or radio button is bound to "%s", which has no replacementStrings entry in this file, '
+                 'so it lists no choices. Add {"key": "%s", "value": [<choice names>]} (copy it from TUI.json)'
+                 % (fname, h, h))
+
+
+def check_selectors(rep, fname, data):
+    """Tabs and detail panels switch on UI-only selectors (Local/<n>/<id>). Mistakes leave a panel that can never
+    be shown, or shown at the wrong time, without any error from the MPC."""
+    sizes, controlled, gates = {}, set(), []
+    for _p, v in walk(data):
+        if not isinstance(v, str):
+            continue
+        for n, ident in re.findall(r"Local/(\d+)/([^\"/\],]+)", v):
+            sizes.setdefault(ident, set()).add(int(n))
+        m = re.fullmatch(r"Local/(\d+)/(.+)", v)
+        if m:
+            controlled.add(m.group(2))          # bound directly: a tab button, a "..." toggle
+        for i, k, n, ident in re.findall(r"(?:Indexed|Ranged)Enabling/(\d+)/(?:\d+/)?(\d+)/Local/(\d+)/([^\"/\],]+)", v):
+            gates.append((int(i), int(k), int(n), ident))
+    for ident, ns in sorted(sizes.items()):
+        if len(ns) > 1:
+            rep.warn('%s: selector "%s" is declared with different sizes (%s); use one Local/<n>/%s everywhere'
+                     % (fname, ident, ", ".join(str(n) for n in sorted(ns)), ident))
+    for i, k, n, ident in gates:
+        if ident not in controlled:
+            rep.warn('%s: content is shown on selector "%s", but no button sets it (bind a tab or "..." button to '
+                     'Local/%d/%s), so it is stuck on its first state' % (fname, ident, n, ident))
+            controlled.add(ident)               # say it once
+        elif k != n or i >= n:
+            rep.warn('%s: "IndexedEnabling/%d/%d/Local/%d/%s": the step count must equal the selector size (%d) '
+                     'and the state must be below it' % (fname, i, k, n, ident, n))
+
+
+def gui_roles(name, files, kind):
+    """What the desktop uses a GUI layout file for: the plugin window and/or the Program Edit panel
+    (instruments only). GUI.json is the fallback for whichever specific file is absent."""
+    suffix = name[len(name.split(" - ")[0]):] if " - " in name else ".json"   # hardware variant suffix, kept
+    base = name.split(" - ")[0].replace(".json", "")
+    has = lambda b: (b + suffix) in files
+    roles = []
+    if base == "GUI-Popout" or (base == "GUI" and not has("GUI-Popout")):
+        roles.append("plugin window")
+    if kind != "effect" and (base == "GUI-ProgramEdit" or (base == "GUI" and not has("GUI-ProgramEdit"))):
+        roles.append("Program Edit panel")
+    return roles
+
+
+def check_gui_skins(rep, skins_dir, nparams, kind):
+    """The desktop MPC software's layouts. The standalone MPCs never read them, so problems are warnings
+    unless the file would not load at all on the desktop."""
+    files = sorted(f for f in os.listdir(skins_dir) if GUI_FILE_RE.match(f))
+    if not files:
+        rep.ok("no GUI layouts: the MPC desktop software shows TUI.json scaled to 0.57 in the plugin window%s "
+               "(docs/desktop-gui.md)" % ("" if kind == "effect" else " and Program Edit"))
+        return
+    if kind == "effect" and any(f.startswith("GUI-ProgramEdit") for f in files):
+        rep.warn("GUI-ProgramEdit.json: effects have no Program Edit panel on the desktop (only instruments do); "
+                 "the desktop only uses GUI-Popout.json / GUI.json for an effect's window")
+    for name in files:
+        path = os.path.join(skins_dir, name)
+        try:
+            data = load_json_last_wins(path)
+        except ValueError as e:
+            rep.error("%s is not valid JSON: %s (the desktop software will show no layout)" % (name, e))
+            continue
+        page = data.get("pageData") if isinstance(data, dict) else None
+        if not isinstance(page, dict):
+            rep.error('%s: top level must be {"pageData": {...}}' % name)
+            continue
+        if page.get("version") != 1:
+            rep.error("%s: pageData.version must be 1, got %s" % (name, json.dumps(page.get("version"))))
+        defs = page.get("componentDefinitions")
+        if not isinstance(defs, dict):
+            rep.error("%s: pageData.componentDefinitions is missing" % name)
+            continue
+        if defs.get("importFiles") and defs.get("version") != 2:
+            rep.error("%s: componentDefinitions.version must be 2 for importFiles to be relative to this file" % name)
+        check_bindings(rep, name, page)
+        check_selectors(rep, name, data)
+        known, missing, images = load_component_defs(path)
+        for m in missing:
+            rep.warn("%s: importFiles entry %s does not exist (the desktop silently ignores it, so components "
+                      "defined there will be blank)" % (name, m))
+        tabs = page.get("tabs")
+        if not isinstance(tabs, list) or not tabs:
+            rep.error("%s: pageData.tabs must be a non-empty array" % name)
+            continue
+        sizes = []
+        for i, t in enumerate(tabs):
+            if not isinstance(t, dict):
+                rep.error("%s: tabs[%d] is not an object" % (name, i))
+                continue
+            v = t.get("version")
+            if v not in (1, 2, 3):
+                rep.error("%s: tabs[%d].version must be 1, 2 or 3 (use 3)" % (name, i))
+                continue
+            if v == 1:
+                rep.warn("%s: tabs[%d] is version 1, which forces the touch screen's 1280 x 628 size; use version 3 "
+                         "with componentName, initialSize and scale for a desktop layout" % (name, i))
+                continue
+            comp = t.get("componentName")
+            if not isinstance(comp, str) or comp not in known:
+                rep.error('%s: tabs[%d].componentName "%s" is not a component defined in this file or its imports'
+                          % (name, i, comp))
+            box = parse_box(t.get("initialSize"))
+            scale = t.get("scale", 1.0) if v == 3 else 1.0
+            if box is None or box[2] <= 0 or box[3] <= 0:
+                rep.error('%s: tabs[%d].initialSize must be "0 0 <width> <height>"' % (name, i))
+            elif not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale <= 0:
+                rep.error("%s: tabs[%d].scale must be a number above 0" % (name, i))
+            else:
+                sizes.append((t.get("tabName", "tab %d" % (i + 1)), (box[2] - box[0]) * scale, (box[3] - box[1]) * scale))
+        # Parameter handles in range; images present; touch-only actions.
+        bad = []
+        knob_overlays = 0
+        for p, v in walk(data):
+            if isinstance(v, str):
+                m = PARAM_HANDLE_RE.search(v)
+                if m and nparams is not None and int(m.group(1)) >= nparams:
+                    bad.append((p, v))
+            if isinstance(v, dict) and v.get("handler") == "Show Overlay" and v.get("additionalData") != "menu overlay":
+                knob_overlays += 1
+        for p, v in bad[:10]:
+            rep.error('%s: "%s" at %s refers to a parameter the plugin does not have' % (name, v, p))
+        missing_imgs = sorted({img for img, folder in images if not os.path.isfile(os.path.join(folder, img))})
+        for img in missing_imgs:
+            rep.warn("%s: references image %s which is not in Plugin Skins/ (the desktop draws nothing there)" % (name, img))
+        if knob_overlays:
+            rep.warn("%s: %d Show Overlay action%s other than \"menu overlay\"; the desktop ignores them (only the menu "
+                     "overlay works there, as a pop-up menu)" % (name, knob_overlays, "" if knob_overlays == 1 else "s"))
+        if sizes:
+            w = sum(s[1] for s in sizes)
+            h = max(s[2] for s in sizes)
+            roles = gui_roles(name, files, kind)
+            rep.ok("%s: %s %d x %d px on screen (%s)"
+                   % (name, "1 tab," if len(sizes) == 1 else "%d tabs side by side," % len(sizes), round(w), round(h),
+                      " and ".join(roles) if roles else "not used: a more specific file replaces it"))
+            if "Program Edit panel" in roles and abs(h - 359) > 12:
+                rep.warn("%s: %d px tall; the desktop's Program Edit panel is about 359 px tall (628 x 0.57), so "
+                         "this panel will be clipped or leave a gap" % (name, round(h)))
+            if roles == ["plugin window"] and len(sizes) > 1:
+                rep.warn("%s: %d tabs. The desktop has no function keys: tabs sit side by side and the window opens "
+                         "at the first tab's width with a scroll bar. Put a plugin window on one tab"
+                         % (name, len(sizes)))
+
+
+# --------------------------------------------------------------------------------------------
+# browser_images (Sounds mode tile, Track Edit icon): docs/plugin-images.md
+# --------------------------------------------------------------------------------------------
+TILE_SIZE = (270, 110)       # one tile of the Sounds mode 4 x 4 grid
+ICON_SIZE = (64, 64)         # the MPC's own Track Edit icons
+ICON_BOX = (194, 70)         # the TRACK EDIT button; the icon is centred in it and not scaled
+BROWSER_IMAGES = ("soundsmode", "trackedit")
+
+
+def image_size(path):
+    """(width, height, format) of a PNG or JPEG, read from its header; None if it is neither."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(65536)
+            if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", data[16:24])
+                return w, h, "PNG"
+            if data[:2] != b"\xff\xd8":
+                return None
+            f.seek(2)
+            while True:
+                marker = f.read(2)
+                if len(marker) < 2 or marker[0] != 0xFF:
+                    return None
+                if marker[1] in (0xD8, 0x01) or 0xD0 <= marker[1] <= 0xD7:
+                    continue
+                length = struct.unpack(">H", f.read(2))[0]
+                if marker[1] in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h, w = struct.unpack(">xHH", f.read(5))
+                    return w, h, "JPEG"
+                f.seek(length - 2, 1)
+    except (OSError, struct.error):
+        return None
+
+
+def check_browser_images(rep, skins_dir, kind):
+    folder = os.path.join(skins_dir, "browser_images")
+    if not os.path.isdir(folder):
+        if kind != "effect":
+            rep.ok("no browser_images: Sounds mode shows a plain tile with the plugin name "
+                   "(tools/make_tile.py makes one, see docs/plugin-images.md)")
+        return
+    if kind == "effect":
+        rep.warn("Plugin Skins/browser_images: the MPC shows these images for instruments only; this plugin is an effect")
+    files = sorted(f for f in os.listdir(folder) if f not in (".DS_Store", "Thumbs.db"))
+    used = set()
+    for base in BROWSER_IMAGES:
+        if base + ".png" in files:
+            used.add(base + ".png")
+            if base + ".jpg" in files:
+                rep.warn("browser_images: both %s.png and %s.jpg; the MPC uses the PNG and ignores the JPEG" % (base, base))
+                used.add(base + ".jpg")
+        elif base + ".jpg" in files:
+            used.add(base + ".jpg")
+    for f in files:
+        if f not in used:
+            stem = os.path.splitext(f)[0]
+            hint = ""
+            if stem.lower() in BROWSER_IMAGES:
+                hint = ' (names are case-sensitive: use exactly "%s.png" or "%s.jpg")' % (stem.lower(), stem.lower())
+            rep.warn("browser_images/%s is not used by the MPC%s; it reads only soundsmode.png/.jpg and trackedit.png/.jpg"
+                     % (f, hint))
+    for f in sorted(used):
+        if f.endswith(".jpg") and f[:-4] + ".png" in used:
+            continue
+        path = os.path.join(folder, f)
+        size = image_size(path)
+        if size is None:
+            rep.error("browser_images/%s is not a valid PNG or JPEG file" % f)
+            continue
+        w, h, fmt = size
+        if f.endswith(".png") != (fmt == "PNG"):
+            rep.warn("browser_images/%s is really a %s file; give it the matching extension" % (f, fmt))
+        kb = os.path.getsize(path) / 1024.0
+        if kb > 300:
+            rep.warn("browser_images/%s is %.0f KB; a tile this size should be well under 100 KB" % (f, kb))
+        if f.startswith("soundsmode"):
+            if (w, h) == TILE_SIZE:
+                rep.ok("browser_images/%s: %dx%d Sounds mode tile" % (f, w, h))
+            elif w == h:
+                rep.ok("browser_images/%s: square (%dx%d), so the MPC draws it small on the right of the tile, "
+                       "beside the plugin name" % (f, w, h))
+            else:
+                rep.warn("browser_images/%s is %dx%d; the MPC draws it unscaled from the top-left of a %dx%d tile, "
+                         "so it will be %s. Make it exactly %dx%d (or square for a small image beside the name)"
+                         % (f, w, h, TILE_SIZE[0], TILE_SIZE[1],
+                            "cropped" if w >= TILE_SIZE[0] and h >= TILE_SIZE[1] else "cropped or leave gaps",
+                            TILE_SIZE[0], TILE_SIZE[1]))
+        else:
+            if (w, h) == ICON_SIZE:
+                rep.ok("browser_images/%s: %dx%d Track Edit icon" % (f, w, h))
+            elif w > ICON_BOX[0] or h > ICON_BOX[1]:
+                rep.warn("browser_images/%s is %dx%d; the TRACK EDIT button is %dx%d and does not scale the icon, "
+                         "so it will be cut off. Make it %dx%d" % (f, w, h, ICON_BOX[0], ICON_BOX[1], ICON_SIZE[0], ICON_SIZE[1]))
+            else:
+                rep.warn("browser_images/%s is %dx%d; the MPC's own Track Edit icons are %dx%d (it is drawn unscaled)"
+                         % (f, w, h, ICON_SIZE[0], ICON_SIZE[1]))
+
+
+# --------------------------------------------------------------------------------------------
 # version.xml
 # --------------------------------------------------------------------------------------------
 def check_version_xml(rep, folder, has_skins):
@@ -560,7 +1095,7 @@ def check_version_xml(rep, folder, has_skins):
         else:
             rep.ok("version.xml uiversion %s" % text)
         if not has_skins:
-            rep.warn("version.xml has <uiversion> but there is no Plugin Skins folder")
+            rep.warn("version.xml has <uiversion> but there is no Plugin Skins/TUI.json")
     elif has_skins:
         rep.warn("version.xml has no <uiversion>; the MPC may ignore the Plugin Skins. build.py writes <uiversion>0.1.0.0</uiversion>.")
     else:
@@ -586,6 +1121,90 @@ def locate(target):
             return None, None
         return folder, os.path.join(target, "build", "params.json")
     return target, os.path.join(os.path.dirname(target), "params.json")
+
+
+# --------------------------------------------------------------------------------------------
+# desktop libraries (macOS bundles, Windows DLLs)
+# --------------------------------------------------------------------------------------------
+def inside(folder, rel):
+    """The path for a relative plugin.json path, or None if it is absolute or leaves the folder."""
+    if not isinstance(rel, str) or not rel or os.path.isabs(rel) or rel.startswith(("/", "\\")):
+        return None
+    full = os.path.normpath(os.path.join(folder, rel.replace("/", os.sep)))
+    base = os.path.normpath(folder)
+    return full if full.startswith(base + os.sep) else None
+
+
+def macho_cpu(data):
+    """cputype of a thin 64-bit little-endian Mach-O, or None."""
+    if len(data) >= 8 and struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF:
+        return struct.unpack_from("<I", data, 4)[0]
+    return None
+
+
+def pe_machine(data):
+    """(machine, is_dll) of a PE file, or None."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    off = struct.unpack_from("<I", data, 0x3C)[0]
+    if off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+        return None
+    machine, = struct.unpack_from("<H", data, off + 4)
+    characteristics, = struct.unpack_from("<H", data, off + 22)
+    return machine, bool(characteristics & 0x2000)
+
+
+def check_desktop_libraries(rep, folder, pj):
+    for key, (kind, want) in DESKTOP_KEYS.items():
+        if key not in pj:
+            continue
+        rel = pj[key]
+        path = inside(folder, rel)
+        if path is None:
+            rep.error('plugin.json "%s" must be a relative path inside the plugin folder, got %s' % (key, json.dumps(rel)))
+            continue
+        if kind == "macho":
+            if not (os.path.isdir(path) and path.endswith(".vst")):
+                rep.error('%s: "%s" must be a .vst bundle folder that exists in the plugin folder' % (key, rel))
+                continue
+            if not os.path.isfile(os.path.join(path, "Contents", "Info.plist")):
+                rep.error("%s: the bundle has no Contents/Info.plist" % key)
+                continue
+            macos = os.path.join(path, "Contents", "MacOS")
+            execs = sorted(os.listdir(macos)) if os.path.isdir(macos) else []
+            if not execs:
+                rep.error("%s: the bundle has nothing in Contents/MacOS" % key)
+                continue
+            binary = os.path.join(macos, execs[0])
+        else:
+            if not (os.path.isfile(path) and path.lower().endswith(".dll")):
+                rep.error('%s: "%s" must be a .dll file that exists in the plugin folder' % (key, rel))
+                continue
+            binary = path
+        with open(binary, "rb") as f:
+            data = f.read()
+        if kind == "macho":
+            cpu = macho_cpu(data)
+            if cpu is None:
+                rep.error("%s: %s is not a 64-bit Mach-O library (a universal binary is not supported here; build one per CPU)" % (key, os.path.basename(binary)))
+                continue
+            if cpu != want:
+                rep.error("%s: the library is for the wrong CPU (cputype 0x%X, expected 0x%X)" % (key, cpu, want))
+                continue
+            exported = b"_VSTPluginMain" in data
+        else:
+            info = pe_machine(data)
+            if info is None or not info[1]:
+                rep.error("%s: %s is not a Windows DLL" % (key, os.path.basename(binary)))
+                continue
+            if info[0] != want:
+                rep.error("%s: the DLL is for the wrong CPU (machine 0x%X, expected 0x%X)" % (key, info[0], want))
+                continue
+            exported = b"VSTPluginMain" in data
+        if not exported:
+            rep.error("%s: VSTPluginMain is not exported" % key)
+            continue
+        rep.ok("%s: %s (%s, exports VSTPluginMain)" % (key, rel, "Mach-O" if kind == "macho" else "PE DLL"))
 
 
 def validate(target, params_path=None, strict=False):
@@ -614,8 +1233,10 @@ def validate(target, params_path=None, strict=False):
             full = resolve_binary(rep, folder, pj, key)
             if full:
                 check_binary(rep, full, want64, key)
+        check_desktop_libraries(rep, folder, pj)
 
     nparams = None
+    params = None
     if params_path is None and default_params and os.path.isfile(default_params):
         params_path = default_params
     if params_path:
@@ -626,13 +1247,38 @@ def validate(target, params_path=None, strict=False):
         else:
             rep.warn("params.json not found at %s; skipping binary/manifest comparison" % params_path)
 
+    check_knob_fx(rep, pj, params)
+
     skins = os.path.join(folder, "Plugin Skins")
     has_skins = os.path.isdir(skins)
-    if has_skins:
+    images_only = has_skins and not any(os.path.isfile(os.path.join(skins, f)) for f in ("TUI.json", "Q-Links.json")) \
+        and os.path.isdir(os.path.join(skins, "browser_images"))
+    if images_only:
+        rep.ok("Plugin Skins holds browser_images only (the MPC will show its generic parameter UI)")
+        has_skins = False
+    elif has_skins:
         check_skins(rep, skins, nparams)
     else:
         rep.ok("no Plugin Skins folder (the MPC will show its generic parameter UI)")
+    kind = None
+    if pj:
+        kind = pj.get("kind") or ("effect" if pj.get("isInstrument") is False else "instrument")
+    if has_skins:
+        check_gui_skins(rep, skins, nparams, kind)
+    if os.path.isdir(skins):
+        check_browser_images(rep, skins, kind)
+    elif kind != "effect":
+        rep.ok("no browser_images: Sounds mode shows a plain tile with the plugin name "
+               "(tools/make_tile.py makes one, see docs/plugin-images.md)")
     check_version_xml(rep, folder, has_skins)
+
+    if pj and os.path.isdir(os.path.join(folder, "Presets")):
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import presets
+            presets.check_folder(folder, presets.load_manifest(folder), rep)
+        except Exception as e:  # a problem in the checker must not stop validation
+            rep.warn("could not check Presets/: %s" % e)
 
     content = os.path.join(folder, "Content")
     if os.path.isdir(content):

@@ -77,6 +77,8 @@ with frame 0 (minimum) at the top; 127 frames puts the bipolar centre on frame 6
 | `toggle_on.png`, `toggle_off.png` | 64 × 32 | 1 | `Button`, `numButtonsInGroup: 1`, `buttonId: 1` |
 | `button_on.png`, `button_off.png` | 120 × 44 | 1 | `Button`; put a `Label` on top for the caption |
 | `seg2_*.png`, `seg3_*.png`, `seg4_*.png` | 122 / 80 / 58 × 40 | 1 | `Button` radio group (`numButtonsInGroup: n`, `buttonId: 0..n-1`) with a `Label` caption each |
+| `tab_on.png`, `tab_off.png` | 160 × 56 | 1 | Desktop layouts: a tab or page button (`GuiButton` on a `Local/<n>/<id>` selector) drawn **over** a `Text` caption; off is transparent, on is an accent tint and underline. Also the selection marks of `gui_builder.py`'s segmented switches. See `docs/desktop-gui.md` 2.3 |
+| `more_on.png`, `more_off.png` | 48 × 32 | 1 | Desktop layouts: the "…" button of a detail panel (`GuiButton` toggling `Local/2/<id>`) |
 
 A horizontal fader entry:
 

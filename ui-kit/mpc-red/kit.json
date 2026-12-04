@@ -1,5 +1,5 @@
 {
-  "kitVersion": 1,
+  "kitVersion": 2,
   "theme": "mpc-red",
   "colours": {
     "bg": "ff1e1d1e",
@@ -125,6 +125,30 @@
       "file": "seg4_off.png",
       "width": 58,
       "height": 40,
+      "frames": 1
+    },
+    "tab_on": {
+      "file": "tab_on.png",
+      "width": 160,
+      "height": 56,
+      "frames": 1
+    },
+    "tab_off": {
+      "file": "tab_off.png",
+      "width": 160,
+      "height": 56,
+      "frames": 1
+    },
+    "more_on": {
+      "file": "more_on.png",
+      "width": 48,
+      "height": 32,
+      "frames": 1
+    },
+    "more_off": {
+      "file": "more_off.png",
+      "width": 48,
+      "height": 32,
       "frames": 1
     }
   },
