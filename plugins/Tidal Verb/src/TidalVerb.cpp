@@ -188,7 +188,7 @@ public:
         info.name         = "Tidal Verb";
         info.vendor       = "Fullban";
         info.uniqueId     = MPC_FOURCC(kUid[0], kUid[1], kUid[2], kUid[3]);
-        info.version      = 1073;
+        info.version      = 1074;
         info.isInstrument = false;
         info.numInputs    = 2;
         info.numOutputs   = 2;
@@ -355,7 +355,11 @@ public:
             const float shxMix = SHX_MIX * shimAmt;     // heard straight away in the wet
             const float shimK = ti.shim;
             const bool halo = shimK > 0.0f;
-            const bool swirl = ti.swirl > 0.0f;
+            // 1.7.4: Swirl works on every type. Abyss / Cascade keep their full built-in blend; on the other types
+            // the Swirl knob also sets how much of the drifting copy is heard, so 0 % = exactly as before.
+            const float swk = get(kSwirl) * 0.01f;
+            const bool swirl = ti.swirl > 0.0f || swk > 0.001f;
+            const float swMix = ti.swirl > 0.0f ? 0.7f : 0.7f * swk;
             // keep the wet level similar across types and decay settings (steady-state level ~ sqrt(T60 / delay length))
             const float avgLenSec = (1807.5f * size * srScale_) / (float)sr;
             const float inGain = mpc::clamp(kInK * std::sqrt(avgLenSec / t60s), 0.02f, 0.6f);
@@ -495,8 +499,8 @@ public:
                     const float baseD = swirlSamples * 1.2f + 2.0f;
                     const float vL = swirl_[0].readLinear(baseD + swirlSamples * fastSin01(swirlPhase_[0]));
                     const float vR = swirl_[1].readLinear(baseD + swirlSamples * fastSin01(swirlPhase_[1] + 0.25f));
-                    wetL = 0.3f * wetL + 0.7f * vL;
-                    wetR = 0.3f * wetR + 0.7f * vR;
+                    wetL = (1.0f - swMix) * wetL + swMix * vL;
+                    wetR = (1.0f - swMix) * wetR + swMix * vR;
                 }
 
                 if (drv > 0.001f)   // 1.7 Drive: soft tape saturation on the tail

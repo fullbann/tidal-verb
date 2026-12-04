@@ -9,10 +9,11 @@ A stereo reverb effect for Akai MPC / Force standalone, by Fullban. Built with t
 
 Ten reverb types (Room, Hall, Plate, Spring-style, Abyss, a cascading-octave Cascade shimmer and more), with **Decay, Liveliness, Swirl, Swirl Rate, Warmth, Air, Level** and a **Tails** switch. Sixteen factory presets. The touchscreen skin follows Q-Links and presets.
 
-### New in 1.7.3
+### New in 1.7.4
 * New skin: glass knobs over an ocean-wave picture, the ten types as lit buttons, a slide Tails switch, a tail-level meter.
 * **Shimmer** knob: an octave-up bloom on any reverb type (it builds as the tail decays and always dies away).
 * **Drive** (warm tape-style saturation on the tail), **Pre-Delay** (0-250 ms) with a tempo **Sync** drop-down (the current tempo is shown under it), **Output** knob (-12 to +12 dB, default +6 dB, with a soft ceiling).
+* **Swirl** and Swirl Rate now work on every reverb type (0 % = as before; Abyss and Cascade unchanged).
 * Air is about twice as strong. Five new presets: Angel Shimmer, Glass Cathedral, Warm Abyss, Tape Plate, Deep Bloom.
 * Built with MPC Plugin SDK 1.2. Old projects load as before (new parameters are appended).
 
