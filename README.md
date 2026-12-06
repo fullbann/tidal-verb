@@ -1,11 +1,10 @@
-[Tidal-Verb-1.6.0-mpc-aarch64.zip](https://github.com/user-attachments/files/34873600/Tidal-Verb-1.6.0-mpc-aarch64.zip)
+**[Download the latest release](https://github.com/fullbann/tidal-verb/releases/latest)**
 
-[Tidal-Verb-1.6.0-mpc-armv7.zip](https://github.com/user-attachments/files/34873569/Tidal-Verb-1.6.0-mpc-armv7.zip)
 # Tidal Verb
 
 A stereo reverb effect for Akai MPC / Force standalone, by Fullban. Built with the MPC Plugin SDK.
 
-![Tidal Verb skin](docs/catalog-thumbnail.png)
+![Tidal Verb 1.7.4 on an MPC XL](docs/screenshot-xl.png)
 
 Ten reverb types (Room, Hall, Plate, Spring-style, Abyss, a cascading-octave Cascade shimmer and more), with **Decay, Liveliness, Swirl, Swirl Rate, Warmth, Air, Level** and a **Tails** switch. Sixteen factory presets. The touchscreen skin follows Q-Links and presets.
 
