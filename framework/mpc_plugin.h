@@ -908,11 +908,51 @@ inline AEffect* createEffect(Plugin* plugin, audioMasterCallback host)
 } // namespace detail
 } // namespace mpc
 
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <dlfcn.h>
+// Fullban (16 Dec 2026): the MPC only loads a preset file (Presets/NNN-Folder-Name.xpl) when its file="..." names this
+// library by its exact path, which is only known once the plugin is installed. On its first load the plugin points its
+// own preset files at itself, so they work wherever it was installed (SD card, SSD, internal). Runs once per process,
+// on the host's thread (not audio), and only rewrites files whose path is wrong.
+namespace mpc { namespace detail {
+inline void retargetPresets()
+{
+    static bool done = false; if (done) return; done = true;
+    Dl_info di; if (!dladdr((void*)&retargetPresets, &di) || !di.dli_fname || di.dli_fname[0] != '/') return;
+    std::string so = di.dli_fname, dir = so.substr(0, so.rfind('/'));
+    if (dir.size() > 4 && dir.compare(dir.size() - 4, 4, "/VST") == 0) dir.resize(dir.size() - 4);
+    std::string pd = dir + "/Presets"; DIR* d = opendir(pd.c_str()); if (!d) return;
+    const std::string want = "file=\"" + so + "\"";
+    while (dirent* e = readdir(d))
+    {
+        size_t n = std::strlen(e->d_name); if (n < 5 || std::strcmp(e->d_name + n - 4, ".xpl") != 0) continue;
+        std::string fn = pd + "/" + e->d_name; FILE* f = std::fopen(fn.c_str(), "rb"); if (!f) continue;
+        std::string t; char b[8192]; size_t k; while ((k = std::fread(b, 1, sizeof b, f)) > 0) t.append(b, k); std::fclose(f);
+        size_t a = t.find("<PLUGIN "); if (a == std::string::npos) continue;
+        size_t q = t.find(" file=\"", a); if (q == std::string::npos) continue; q += 1;
+        size_t z = t.find('"', q + 6); if (z == std::string::npos) continue;
+        if (t.compare(q, z + 1 - q, want) == 0) continue;
+        t.replace(q, z + 1 - q, want);
+        std::string tmp = fn + ".fbnew"; FILE* o = std::fopen(tmp.c_str(), "wb"); if (!o) continue;
+        bool ok = std::fwrite(t.data(), 1, t.size(), o) == t.size(); ok = (std::fclose(o) == 0) && ok;
+        if (ok) std::rename(tmp.c_str(), fn.c_str()); else std::remove(tmp.c_str());
+    }
+    closedir(d);
+}
+} }
+#define MPC_RETARGET_PRESETS() mpc::detail::retargetPresets()
+#else
+#define MPC_RETARGET_PRESETS() ((void)0)
+#endif
+
 // Put this at the end of your plugin's .cpp file.
 #define MPC_PLUGIN_ENTRY_BODY(PluginClass)                                                   \
     {                                                                                        \
         if (host != nullptr && host(nullptr, audioMasterVersion, 0, 0, nullptr, 0.0f) == 0)  \
             return nullptr; /* host is VST1 only */                                          \
+        MPC_RETARGET_PRESETS();                                                              \
         return mpc::detail::createEffect(new PluginClass(), host);                           \
     }
 

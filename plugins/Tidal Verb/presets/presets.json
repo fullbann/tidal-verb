@@ -1,0 +1,340 @@
+{
+  "presets": [
+    {
+      "name": "Small Room",
+      "values": {
+        "level": 30.0,
+        "type": "Room",
+        "decay": 40.0,
+        "live": 55.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 25.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Rooms"
+    },
+    {
+      "name": "Hall",
+      "values": {
+        "level": 35.0,
+        "type": "Hall",
+        "decay": 55.0,
+        "live": 60.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 30.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Halls"
+    },
+    {
+      "name": "Bright Plate",
+      "values": {
+        "level": 35.0,
+        "type": "Plate",
+        "decay": 50.0,
+        "live": 85.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 45.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Plates"
+    },
+    {
+      "name": "Tape Plate",
+      "values": {
+        "level": 35.0,
+        "type": "Plate",
+        "decay": 55.0,
+        "live": 70.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 30.0,
+        "wetlevel": 0.0,
+        "air": 40.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 55.0,
+        "predelay": 15.0,
+        "presync": "Free"
+      },
+      "folder": "Plates"
+    },
+    {
+      "name": "Spring Tank",
+      "values": {
+        "level": 40.0,
+        "type": "Spring",
+        "decay": 50.0,
+        "live": 65.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 30.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Spring"
+    },
+    {
+      "name": "Lush Mod",
+      "values": {
+        "level": 40.0,
+        "type": "Modulated",
+        "decay": 65.0,
+        "live": 55.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 35.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Modulated"
+    },
+    {
+      "name": "Cascade",
+      "values": {
+        "level": 45.0,
+        "type": "Cascade",
+        "decay": 100.0,
+        "live": 100.0,
+        "tails": true,
+        "swirl": 50.0,
+        "swirlrate": 40.0,
+        "warmth": 20.0,
+        "wetlevel": 0.0,
+        "air": 55.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Shimmer"
+    },
+    {
+      "name": "Halo Plus",
+      "values": {
+        "level": 45.0,
+        "type": "Halo+",
+        "decay": 100.0,
+        "live": 100.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 50.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Shimmer"
+    },
+    {
+      "name": "Halo",
+      "values": {
+        "level": 40.0,
+        "type": "Halo",
+        "decay": 65.0,
+        "live": 70.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 40.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Shimmer"
+    },
+    {
+      "name": "Angel Shimmer",
+      "values": {
+        "level": 45.0,
+        "type": "Hall",
+        "decay": 85.0,
+        "live": 80.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 10.0,
+        "wetlevel": 0.0,
+        "air": 60.0,
+        "output": 6.0,
+        "shimmer": 70.0,
+        "drive": 0.0,
+        "predelay": 40.0,
+        "presync": "Free"
+      },
+      "folder": "Shimmer"
+    },
+    {
+      "name": "Glass Cathedral",
+      "values": {
+        "level": 45.0,
+        "type": "Halo+",
+        "decay": 100.0,
+        "live": 95.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 70.0,
+        "output": 6.0,
+        "shimmer": 40.0,
+        "drive": 10.0,
+        "predelay": 60.0,
+        "presync": "Free"
+      },
+      "folder": "Shimmer"
+    },
+    {
+      "name": "Abyss",
+      "values": {
+        "level": 40.0,
+        "type": "Abyss",
+        "decay": 100.0,
+        "live": 60.0,
+        "tails": true,
+        "swirl": 60.0,
+        "swirlrate": 40.0,
+        "warmth": 35.0,
+        "wetlevel": 0.0,
+        "air": 45.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Space"
+    },
+    {
+      "name": "Abyss Bright",
+      "values": {
+        "level": 40.0,
+        "type": "Abyss",
+        "decay": 100.0,
+        "live": 90.0,
+        "tails": true,
+        "swirl": 60.0,
+        "swirlrate": 40.0,
+        "warmth": 35.0,
+        "wetlevel": 0.0,
+        "air": 65.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Space"
+    },
+    {
+      "name": "Warm Abyss",
+      "values": {
+        "level": 42.0,
+        "type": "Abyss",
+        "decay": 100.0,
+        "live": 55.0,
+        "tails": true,
+        "swirl": 60.0,
+        "swirlrate": 35.0,
+        "warmth": 45.0,
+        "wetlevel": 0.0,
+        "air": 35.0,
+        "output": 6.0,
+        "shimmer": 25.0,
+        "drive": 40.0,
+        "predelay": 20.0,
+        "presync": "Free"
+      },
+      "folder": "Space"
+    },
+    {
+      "name": "Deep Bloom",
+      "values": {
+        "level": 48.0,
+        "type": "Cascade",
+        "decay": 100.0,
+        "live": 90.0,
+        "tails": true,
+        "swirl": 55.0,
+        "swirlrate": 30.0,
+        "warmth": 20.0,
+        "wetlevel": 0.0,
+        "air": 60.0,
+        "output": 6.0,
+        "shimmer": 45.0,
+        "drive": 20.0,
+        "predelay": 120.0,
+        "presync": "Free"
+      },
+      "folder": "Space"
+    },
+    {
+      "name": "Swell",
+      "values": {
+        "level": 45.0,
+        "type": "Reverse",
+        "decay": 50.0,
+        "live": 60.0,
+        "tails": true,
+        "swirl": 0.0,
+        "swirlrate": 40.0,
+        "warmth": 0.0,
+        "wetlevel": 0.0,
+        "air": 30.0,
+        "output": 6.0,
+        "shimmer": 0.0,
+        "drive": 0.0,
+        "predelay": 0.0,
+        "presync": "Free"
+      },
+      "folder": "Reverse"
+    }
+  ]
+}

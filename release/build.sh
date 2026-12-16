@@ -32,6 +32,8 @@ cp "$SRC/VST/$SLUG-arm32.so" "$B/$SLUG.so"
 cp "$SRC/VST/$SLUG-arm64.so" "$B/aarch64/$SLUG.so"
 cp "$SRC/version.xml" "$B/skin/Fullban - VST - $NAME/version.xml"
 cp -r "$SRC/Plugin Skins" "$B/skin/Fullban - VST - $NAME/Plugin Skins"
+# Fullban: MPC preset files in folders (the PRESET menu); the plugin points them at itself on its first load
+[ -d "$SRC/Presets" ] && cp -r "$SRC/Presets" "$B/skin/Fullban - VST - $NAME/Presets"
 
 UIDHEX=$(python3 -c "import sys; print(format(int.from_bytes(sys.argv[1].encode(), 'big'), 'x'))" "$UID_STR")
 cat > "$B/pluginlist-entry.xml" <<EOF
