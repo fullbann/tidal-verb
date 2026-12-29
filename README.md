@@ -41,6 +41,10 @@ Needs only Python 3 (zig is fetched as a pinned pip package). Release zips are p
 * CPU cost on Gen1 has not been benchmarked yet; use one instance on a busy project and watch the CPU meter.
 * Parameter positions are fixed from 1.0.0 (new parameters are appended only).
 
+## Tips
+
+Tidal Verb is free. If you like it, a tip keeps it going: **[ko-fi.com/fullban31313](https://ko-fi.com/fullban31313)**
+
 ## Licence
 
 MIT, see `LICENSE`. SDK files are MIT too (`LICENSE-SDK`); see `THIRD_PARTY.md`.
